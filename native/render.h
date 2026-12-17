@@ -27,4 +27,7 @@ typedef struct SurfaceState {
     WGPUSurface surface;
     WGPUTexture texture;
     int width, height;
+    PipelineState *blit;
+    WGPUTexture upload;
+    WGPUBindGroup binding;
 } SurfaceState;

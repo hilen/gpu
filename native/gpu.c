@@ -189,6 +189,9 @@ HlSurface hl_gpu_attach(DeviceState *state, HlWindow target, const WGPUSurfaceDe
 
 void hl_gpu_surface_drop(HlSurface handle) {
     SurfaceState *state = handle;
+    if (state->binding) wgpuBindGroupRelease(state->binding);
+    if (state->upload) wgpuTextureRelease(state->upload);
+    if (state->blit) hl_gpu_pipeline_drop(state->blit);
     if (state->surface) wgpuSurfaceRelease(state->surface);
     if (state->window) hl_window_drop(state->window);
     if (state->texture) wgpuTextureRelease(state->texture);
@@ -196,7 +199,7 @@ void hl_gpu_surface_drop(HlSurface handle) {
     free(state);
 }
 
-static bool render(PipelineState *pipeline, WGPUTexture texture, int32_t vertices) {
+static bool render(PipelineState *pipeline, WGPUTexture texture, int32_t vertices, WGPUBindGroup binding) {
     DeviceState *state = pipeline->owner;
     WGPUTextureView view = wgpuTextureCreateView(texture, NULL);
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -210,6 +213,7 @@ static bool render(PipelineState *pipeline, WGPUTexture texture, int32_t vertice
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(state->device, NULL);
     WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &desc);
     wgpuRenderPassEncoderSetPipeline(pass, pipeline->pipeline);
+    if (binding) wgpuRenderPassEncoderSetBindGroup(pass, 0, binding, 0, NULL);
     wgpuRenderPassEncoderDraw(pass, vertices, 1, 0, 0);
     wgpuRenderPassEncoderEnd(pass);
     wgpuRenderPassEncoderRelease(pass);
@@ -221,15 +225,16 @@ static bool render(PipelineState *pipeline, WGPUTexture texture, int32_t vertice
     return hl_gpu_ready(state) == 1;
 }
 
-int32_t hl_gpu_draw(HlSurface handle, HlPipeline pipeline, int32_t vertices) {
-    SurfaceState *state = handle;
-    PipelineState *program = pipeline;
-    if (state->owner != program->owner) return fail("pipeline belongs to another device");
-    if (vertices <= 0) return fail("vertex count must be positive");
-    if (hl_gpu_ready(state->owner) != 1) return false;
-    if (state->texture) return render(program, state->texture, vertices);
+static int acquire(SurfaceState *state, WGPUTexture *texture, int w, int h) {
+    if (hl_gpu_ready(state->owner) != 1) return 0;
+    if (state->texture) {
+        if (w && (w != state->width || h != state->height)) return fail("image size differs from texture");
+        *texture = state->texture;
+        return 1;
+    }
     int width, height;
     if (!hl_window_pixels(state->window, &width, &height)) return fail(hl_window_error());
+    if (w && (w != width || h != height)) return 2;
     if (width <= 0 || height <= 0) return 2;
     if (width != state->width || height != state->height) {
         WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
@@ -252,11 +257,78 @@ int32_t hl_gpu_draw(HlSurface handle, HlPipeline pipeline, int32_t vertices) {
         snprintf(error, sizeof(error), "cannot acquire surface texture, status %u", (unsigned)frame.status);
         return 0;
     }
-    bool ok = render(program, frame.texture, vertices);
+    *texture = frame.texture;
+    return 1;
+}
+
+static int present(SurfaceState *state, WGPUTexture texture, bool ok) {
+    if (state->texture) return ok;
     if (ok && wgpuSurfacePresent(state->surface) != WGPUStatus_Success)
         ok = fail("cannot present surface");
-    wgpuTextureRelease(frame.texture);
+    wgpuTextureRelease(texture);
     return ok;
+}
+
+int32_t hl_gpu_draw(HlSurface handle, HlPipeline pipeline, int32_t vertices) {
+    SurfaceState *state = handle;
+    PipelineState *program = pipeline;
+    if (state->owner != program->owner) return fail("pipeline belongs to another device");
+    if (vertices <= 0) return fail("vertex count must be positive");
+    WGPUTexture texture;
+    int status = acquire(state, &texture, 0, 0);
+    if (status != 1) return status;
+    return present(state, texture, render(program, texture, vertices, NULL));
+}
+
+static bool prepare_upload(SurfaceState *state, int w, int h) {
+    if (!state->blit) {
+        state->blit = hl_gpu_pipeline(state->owner,
+            "@group(0) @binding(0) var image: texture_2d<f32>;"
+            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {"
+            "let p = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3)); return vec4f(p[i],0,1); }"
+            "@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {"
+            "return textureLoad(image, vec2i(p.xy), 0); }");
+        if (!state->blit) return false;
+    }
+    if (state->upload && wgpuTextureGetWidth(state->upload) == (uint32_t)w &&
+        wgpuTextureGetHeight(state->upload) == (uint32_t)h) return true;
+    if (state->binding) wgpuBindGroupRelease(state->binding);
+    if (state->upload) wgpuTextureRelease(state->upload);
+    state->binding = NULL;
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.size = (WGPUExtent3D){w, h, 1};
+    desc.format = WGPUTextureFormat_BGRA8Unorm;
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    state->upload = wgpuDeviceCreateTexture(state->owner->device, &desc);
+    if (!state->upload) return fail("cannot create image texture");
+    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.binding = 0;
+    entry.textureView = wgpuTextureCreateView(state->upload, NULL);
+    WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    group.layout = wgpuRenderPipelineGetBindGroupLayout(state->blit->pipeline, 0);
+    group.entryCount = 1;
+    group.entries = &entry;
+    state->binding = wgpuDeviceCreateBindGroup(state->owner->device, &group);
+    wgpuBindGroupLayoutRelease(group.layout);
+    wgpuTextureViewRelease(entry.textureView);
+    return hl_gpu_ready(state->owner) == 1 && state->binding;
+}
+
+int32_t hl_gpu_present_bgra(HlSurface handle, const uint8_t *pixels, size_t count, int32_t w, int32_t h) {
+    SurfaceState *state = handle;
+    if (!pixels || w <= 0 || h <= 0 || w > INT32_MAX / 4 || count != (size_t)w * h * 4)
+        return fail("expected four bytes per pixel");
+    WGPUTexture texture;
+    int status = acquire(state, &texture, w, h);
+    if (status != 1) return status;
+    if (!prepare_upload(state, w, h)) return present(state, texture, false);
+    WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    dst.texture = state->upload;
+    WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    layout.bytesPerRow = w * 4;
+    WGPUExtent3D size = {w, h, 1};
+    wgpuQueueWriteTexture(state->owner->queue, &dst, pixels, count, &layout, &size);
+    return present(state, texture, render(state->blit, texture, 3, state->binding));
 }
 
 HlSurface hl_gpu_offscreen(HlDevice handle, int32_t width, int32_t height) {

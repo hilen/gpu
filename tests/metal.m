@@ -31,6 +31,11 @@ int main(void) {
         hl_window_drop(window);
         assert(hl_gpu_draw(surface, pipeline, 3) == 1);
         assert(layer.drawableSize.width == 480 && layer.drawableSize.height == 320);
+        static uint8_t pixels[320][480][4];
+        assert(hl_gpu_present_bgra(surface, pixels[0][0], 4, 480, 320) == 0);
+        int status = hl_gpu_present_bgra(surface, pixels[0][0], sizeof pixels, 480, 320);
+        if (!status) fprintf(stderr, "%s\n", hl_gpu_error());
+        assert(status == 1);
         hl_gpu_surface_drop(surface);
         hl_gpu_pipeline_drop(pipeline);
         puts("Metal presentation and resize passed");

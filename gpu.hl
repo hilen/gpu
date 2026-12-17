@@ -11,6 +11,7 @@ import C "hilen_gpu" <hilen_gpu.h> {
     hl_gpu_surface_drop SurfaceHandle
     hl_gpu_pipeline(device: DeviceHandle, source: Text) -> PipelineHandle?
     hl_gpu_pipeline_drop PipelineHandle
+    hl_gpu_present_bgra(surface: SurfaceHandle, pixels: [U8], width: I32, height: I32) -> I32
     hl_gpu_draw(surface: SurfaceHandle, pipeline: PipelineHandle, vertices: I32) -> I32
 }
 
@@ -54,6 +55,12 @@ Pipeline {
 
 Surface {
     drop { hl_gpu_surface_drop(handle) }
+
+    present_bgra(pixels: [U8], width: I32, height: I32) -> Result<Bool> {
+        status = hl_gpu_present_bgra(handle, pixels, width, height)
+        if status == 0 { return Err(hl_gpu_error) }
+        Ok(status == 1)
+    }
 
     draw(pipeline: Pipeline, vertices: I32) -> Result<Bool> {
         status = hl_gpu_draw(handle, pipeline.handle, vertices)

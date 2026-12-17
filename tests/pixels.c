@@ -10,27 +10,7 @@ static void mapped(WGPUMapAsyncStatus status, WGPUStringView message, void *data
     *ready = status == WGPUMapAsyncStatus_Success ? 1 : -1;
 }
 
-int main(void) {
-    char source[8192];
-    size_t size = fread(source, 1, sizeof(source) - 1, stdin);
-    assert(size && feof(stdin));
-    source[size] = 0;
-    DeviceState *state = hl_gpu_request();
-    assert(state);
-    int status = 0;
-    for (int i = 0; i < 1000000 && status == 0; i++) status = hl_gpu_ready(state);
-    if (status != 1) {
-        fprintf(stderr, "%s\n", hl_gpu_error());
-        return 1;
-    }
-    PipelineState *pipeline = hl_gpu_pipeline(state, source);
-    if (!pipeline) {
-        fprintf(stderr, "%s\n", hl_gpu_error());
-        return 1;
-    }
-    hl_gpu_drop(state);
-    SurfaceState *surface = hl_gpu_offscreen(state, 256, 256);
-    assert(surface && hl_gpu_draw(surface, pipeline, 3) == 1);
+static const uint8_t *read_pixels(DeviceState *state, SurfaceState *surface) {
     WGPUExtent3D extent = {256, 256, 1};
     WGPUBufferDescriptor buffer = WGPU_BUFFER_DESCRIPTOR_INIT;
     buffer.size = 256 * 256 * 4;
@@ -55,14 +35,47 @@ int main(void) {
     assert(ready == 1);
     const uint8_t *pixels = wgpuBufferGetConstMappedRange(output, 0, buffer.size);
     assert(pixels);
-    const uint8_t *center = pixels + 4 * (128 * 256 + 128);
-    printf("center rgb %u %u %u, corner rgb %u %u %u\n", center[2], center[1], center[0], pixels[2], pixels[1], pixels[0]);
-    assert(pixels[0] == 13 && pixels[1] == 5 && pixels[2] == 3 && pixels[3] == 255);
-    assert(center[0] > 140 && center[1] > 140 && center[2] > 100 && center[3] == 255);
+    static uint8_t copy[256 * 256 * 4];
+    memcpy(copy, pixels, sizeof copy);
     wgpuBufferUnmap(output);
     wgpuBufferRelease(output);
     wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
+    return copy;
+}
+
+int main(void) {
+    char source[8192];
+    size_t size = fread(source, 1, sizeof(source) - 1, stdin);
+    assert(size && feof(stdin));
+    source[size] = 0;
+    DeviceState *state = hl_gpu_request();
+    assert(state);
+    int status = 0;
+    for (int i = 0; i < 1000000 && status == 0; i++) status = hl_gpu_ready(state);
+    if (status != 1) {
+        fprintf(stderr, "%s\n", hl_gpu_error());
+        return 1;
+    }
+    PipelineState *pipeline = hl_gpu_pipeline(state, source);
+    if (!pipeline) {
+        fprintf(stderr, "%s\n", hl_gpu_error());
+        return 1;
+    }
+    hl_gpu_drop(state);
+    SurfaceState *surface = hl_gpu_offscreen(state, 256, 256);
+    assert(surface && hl_gpu_draw(surface, pipeline, 3) == 1);
+    const uint8_t *pixels = read_pixels(state, surface);
+    const uint8_t *center = pixels + 4 * (128 * 256 + 128);
+    printf("center rgb %u %u %u, corner rgb %u %u %u\n", center[2], center[1], center[0], pixels[2], pixels[1], pixels[0]);
+    assert(pixels[0] == 13 && pixels[1] == 5 && pixels[2] == 3 && pixels[3] == 255);
+    assert(center[0] > 140 && center[1] > 140 && center[2] > 100 && center[3] == 255);
+    static uint8_t image[256][256][4];
+    image[0][0][2] = 201;
+    image[255][255][0] = 73;
+    assert(hl_gpu_present_bgra(surface, image[0][0], sizeof image, 256, 256) == 1);
+    pixels = read_pixels(state, surface);
+    assert(memcmp(pixels, image, sizeof image) == 0);
     hl_gpu_surface_drop(surface);
     hl_gpu_pipeline_drop(pipeline);
     return 0;
