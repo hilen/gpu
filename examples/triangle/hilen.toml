@@ -2,5 +2,5 @@
 name = "triangle"
 
 [dependencies]
-window = "0.2.0"
-gpu = "0.2.0"
+window = "0.3.0"
+gpu = "0.3.0"
