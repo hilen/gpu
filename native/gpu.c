@@ -1,0 +1,298 @@
+#include "hilen_gpu.h"
+#include "render.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static _Thread_local char error[2048];
+
+const char *hl_gpu_error(void) {
+    return error;
+}
+
+static bool fail(const char *reason) {
+    snprintf(error, sizeof(error), "%s", reason);
+    return false;
+}
+
+static void failure(DeviceState *state, WGPUStringView message) {
+    size_t n = message.length == WGPU_STRLEN && message.data ? strlen(message.data) : message.length;
+    snprintf(state->failure, sizeof(state->failure), "%.*s", (int)(n < 2047 ? n : 2047),
+             message.data ? message.data : "WebGPU request failed");
+    state->status = -1;
+}
+
+void hl_gpu_drop(HlDevice handle) {
+    DeviceState *state = handle;
+    if (--state->refs) return;
+    if (state->queue) wgpuQueueRelease(state->queue);
+    if (state->device) wgpuDeviceRelease(state->device);
+    if (state->adapter) wgpuAdapterRelease(state->adapter);
+    if (state->instance) wgpuInstanceRelease(state->instance);
+    free(state);
+}
+
+static void adapter_ready(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void *data, void *unused) {
+    DeviceState *state = data;
+    if (status == WGPURequestAdapterStatus_Success) {
+        state->adapter = adapter;
+        state->status = 2;
+    } else failure(state, message);
+    hl_gpu_drop(state);
+}
+
+static void device_ready(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message, void *data, void *unused) {
+    DeviceState *state = data;
+    if (status == WGPURequestDeviceStatus_Success) {
+        state->device = device;
+        state->status = 1;
+    } else failure(state, message);
+    hl_gpu_drop(state);
+}
+
+static void validation(WGPUDevice const *device, WGPUErrorType type, WGPUStringView message, void *data, void *unused) {
+    failure(data, message);
+}
+
+HlDevice hl_gpu_request(void) {
+    DeviceState *state = calloc(1, sizeof(*state));
+    if (!state || !(state->instance = wgpuCreateInstance(NULL))) {
+        free(state);
+        fail("cannot create WebGPU instance");
+        return NULL;
+    }
+    state->refs = 2;
+    WGPURequestAdapterCallbackInfo info = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+    info.mode = WGPUCallbackMode_AllowSpontaneous;
+    info.callback = adapter_ready;
+    info.userdata1 = state;
+    wgpuInstanceRequestAdapter(state->instance, NULL, info);
+    return state;
+}
+
+int32_t hl_gpu_ready(HlDevice handle) {
+    DeviceState *state = handle;
+    if (state->status == 2) {
+        state->status = 0;
+        state->refs++;
+        WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
+        desc.uncapturedErrorCallbackInfo.callback = validation;
+        desc.uncapturedErrorCallbackInfo.userdata1 = state;
+        WGPURequestDeviceCallbackInfo info = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
+        info.mode = WGPUCallbackMode_AllowSpontaneous;
+        info.callback = device_ready;
+        info.userdata1 = state;
+        wgpuAdapterRequestDevice(state->adapter, &desc, info);
+    }
+    if (state->status < 0) {
+        fail(state->failure);
+        return -1;
+    }
+    if (state->status != 1) {
+        fail("device request pending");
+        return 0;
+    }
+    if (!state->queue) state->queue = wgpuDeviceGetQueue(state->device);
+    return 1;
+}
+
+HlPipeline hl_gpu_pipeline(HlDevice handle, const char *source) {
+    DeviceState *state = handle;
+    if (hl_gpu_ready(state) != 1) return NULL;
+    WGPUShaderSourceWGSL code = WGPU_SHADER_SOURCE_WGSL_INIT;
+    code.code = (WGPUStringView){source, WGPU_STRLEN};
+    WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    desc.nextInChain = &code.chain;
+    WGPUShaderModule shader = wgpuDeviceCreateShaderModule(state->device, &desc);
+    if (!shader || state->status < 0) {
+        if (shader) wgpuShaderModuleRelease(shader);
+        fail(state->status < 0 ? state->failure : "cannot create shader");
+        return NULL;
+    }
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+    color.format = WGPUTextureFormat_BGRA8Unorm;
+    WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+    fragment.module = shader;
+    fragment.targetCount = 1;
+    fragment.targets = &color;
+    WGPURenderPipelineDescriptor config = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    config.vertex.module = shader;
+    config.fragment = &fragment;
+    WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(state->device, &config);
+    wgpuShaderModuleRelease(shader);
+    PipelineState *result = calloc(1, sizeof(*result));
+    if (!pipeline || !result || state->status < 0) {
+        if (pipeline) wgpuRenderPipelineRelease(pipeline);
+        free(result);
+        fail(state->status < 0 ? state->failure : "cannot create pipeline");
+        return NULL;
+    }
+    state->refs++;
+    result->owner = state;
+    result->pipeline = pipeline;
+    return result;
+}
+
+void hl_gpu_pipeline_drop(HlPipeline handle) {
+    PipelineState *state = handle;
+    wgpuRenderPipelineRelease(state->pipeline);
+    hl_gpu_drop(state->owner);
+    free(state);
+}
+
+HlSurface hl_gpu_surface(HlDevice handle, HlWindow target) {
+    DeviceState *state = handle;
+    if (hl_gpu_ready(state) != 1) return NULL;
+    WGPUSurfaceDescriptor desc = WGPU_SURFACE_DESCRIPTOR_INIT;
+#ifdef __APPLE__
+    WGPUSurfaceSourceMetalLayer metal = WGPU_SURFACE_SOURCE_METAL_LAYER_INIT;
+    metal.layer = hl_window_metal_layer(target);
+    if (!metal.layer) {
+        fail(hl_window_error());
+        return NULL;
+    }
+    desc.nextInChain = &metal.chain;
+#else
+    fail("no native surface backend for this platform");
+    return NULL;
+#endif
+    return hl_gpu_attach(state, target, &desc);
+}
+
+HlSurface hl_gpu_attach(DeviceState *state, HlWindow target, const WGPUSurfaceDescriptor *desc) {
+    WGPUSurface surface = wgpuInstanceCreateSurface(state->instance, desc);
+    if (!surface) {
+        fail("cannot create window surface");
+        return NULL;
+    }
+    WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
+    bool supported = false;
+    if (wgpuSurfaceGetCapabilities(surface, state->adapter, &caps) == WGPUStatus_Success) {
+        for (size_t i = 0; i < caps.formatCount; i++)
+            if (caps.formats[i] == WGPUTextureFormat_BGRA8Unorm) supported = true;
+        wgpuSurfaceCapabilitiesFreeMembers(caps);
+    }
+    SurfaceState *result = calloc(1, sizeof(*result));
+    if (!supported || !result) {
+        free(result);
+        wgpuSurfaceRelease(surface);
+        fail(supported ? "cannot allocate surface" : "surface lacks BGRA8Unorm support");
+        return NULL;
+    }
+    hl_window_retain(target);
+    state->refs++;
+    result->owner = state;
+    result->window = target;
+    result->surface = surface;
+    return result;
+}
+
+void hl_gpu_surface_drop(HlSurface handle) {
+    SurfaceState *state = handle;
+    if (state->surface) wgpuSurfaceRelease(state->surface);
+    if (state->window) hl_window_drop(state->window);
+    if (state->texture) wgpuTextureRelease(state->texture);
+    hl_gpu_drop(state->owner);
+    free(state);
+}
+
+static bool render(PipelineState *pipeline, WGPUTexture texture, int32_t vertices) {
+    DeviceState *state = pipeline->owner;
+    WGPUTextureView view = wgpuTextureCreateView(texture, NULL);
+    WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = view;
+    color.loadOp = WGPULoadOp_Clear;
+    color.storeOp = WGPUStoreOp_Store;
+    color.clearValue = (WGPUColor){0.01, 0.02, 0.05, 1};
+    WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachmentCount = 1;
+    desc.colorAttachments = &color;
+    WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(state->device, NULL);
+    WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+    wgpuRenderPassEncoderSetPipeline(pass, pipeline->pipeline);
+    wgpuRenderPassEncoderDraw(pass, vertices, 1, 0, 0);
+    wgpuRenderPassEncoderEnd(pass);
+    wgpuRenderPassEncoderRelease(pass);
+    WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, NULL);
+    wgpuQueueSubmit(state->queue, 1, &commands);
+    wgpuCommandBufferRelease(commands);
+    wgpuCommandEncoderRelease(encoder);
+    wgpuTextureViewRelease(view);
+    return hl_gpu_ready(state) == 1;
+}
+
+int32_t hl_gpu_draw(HlSurface handle, HlPipeline pipeline, int32_t vertices) {
+    SurfaceState *state = handle;
+    PipelineState *program = pipeline;
+    if (state->owner != program->owner) return fail("pipeline belongs to another device");
+    if (vertices <= 0) return fail("vertex count must be positive");
+    if (hl_gpu_ready(state->owner) != 1) return false;
+    if (state->texture) return render(program, state->texture, vertices);
+    int width, height;
+    if (!hl_window_pixels(state->window, &width, &height)) return fail(hl_window_error());
+    if (width <= 0 || height <= 0) return 2;
+    if (width != state->width || height != state->height) {
+        WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
+        config.device = state->owner->device;
+        config.format = WGPUTextureFormat_BGRA8Unorm;
+        config.width = width;
+        config.height = height;
+        wgpuSurfaceConfigure(state->surface, &config);
+        if (hl_gpu_ready(state->owner) != 1) return false;
+        state->width = width;
+        state->height = height;
+    }
+    WGPUSurfaceTexture frame = WGPU_SURFACE_TEXTURE_INIT;
+    wgpuSurfaceGetCurrentTexture(state->surface, &frame);
+    if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout ||
+        (uint32_t)frame.status == WGPUSurfaceGetCurrentTextureStatus_Occluded) return 2;
+    if (frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal) state->width = 0;
+    if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated) return 2;
+    if (!frame.texture) {
+        snprintf(error, sizeof(error), "cannot acquire surface texture, status %u", (unsigned)frame.status);
+        return 0;
+    }
+    bool ok = render(program, frame.texture, vertices);
+    if (ok && wgpuSurfacePresent(state->surface) != WGPUStatus_Success)
+        ok = fail("cannot present surface");
+    wgpuTextureRelease(frame.texture);
+    return ok;
+}
+
+HlSurface hl_gpu_offscreen(HlDevice handle, int32_t width, int32_t height) {
+    DeviceState *state = handle;
+    if (hl_gpu_ready(state) != 1) return NULL;
+    if (width <= 0 || height <= 0) {
+        fail("texture dimensions must be positive");
+        return NULL;
+    }
+    SurfaceState *result = calloc(1, sizeof(*result));
+    if (!result) {
+        fail("cannot allocate offscreen surface");
+        return NULL;
+    }
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.size = (WGPUExtent3D){width, height, 1};
+    desc.format = WGPUTextureFormat_BGRA8Unorm;
+    desc.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+    result->texture = wgpuDeviceCreateTexture(state->device, &desc);
+    if (!result->texture || state->status < 0) {
+        if (result->texture) wgpuTextureRelease(result->texture);
+        free(result);
+        fail(state->status < 0 ? state->failure : "cannot create offscreen texture");
+        return NULL;
+    }
+    state->refs++;
+    result->owner = state;
+    result->width = width;
+    result->height = height;
+    return result;
+}
+
+#ifdef __APPLE__
+__asm__(".linker_option \"-framework\", \"Metal\"");
+__asm__(".linker_option \"-framework\", \"QuartzCore\"");
+__asm__(".linker_option \"-framework\", \"Foundation\"");
+__asm__(".linker_option \"-framework\", \"CoreGraphics\"");
+__asm__(".linker_option \"-framework\", \"Security\"");
+#endif

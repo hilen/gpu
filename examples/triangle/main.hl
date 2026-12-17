@@ -1,0 +1,43 @@
+import std.time
+import std.thread
+import std.file
+import std.system
+
+triangle -> Result {
+    device = gpu.request_device?
+    start = now
+    while not device.ready? {
+        if now - start > 10 { return Err("device request timed out") }
+        sleep(0.001).join
+    }
+    pipeline = device.pipeline(read_file("examples/triangle/triangle.wgsl")?)?
+    if args.contains("--offscreen") {
+        image = device.offscreen(256, 256)?
+        image.draw(pipeline, 3)?
+        print("rendered offscreen")
+        return Ok
+    }
+    visible = not args.contains("--hidden")
+    screen = window.open("Triangle", 640, 480, visible)?
+    surface = device.surface(screen)?
+    resize = args.contains("--resize")
+    frames = 0
+    skipped = 0
+    started = now
+    duration = if args.contains("--preview") { 300.0 } else { 8.0 }
+    while now - started < duration {
+        if screen.poll == window.Event.Close { break }
+        if surface.draw(pipeline, 3)? { frames++ } else { skipped++ sleep(0.016).join }
+        if resize and frames == 90 {
+            screen.resize(480, 320)?
+            resize = false
+        }
+        if not visible and frames + skipped >= 6 { break }
+    }
+    print("presented {frames} frames, skipped {skipped}")
+    Ok
+}
+
+main {
+    triangle?
+}

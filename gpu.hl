@@ -1,0 +1,63 @@
+import C "hilen_gpu" <hilen_gpu.h> {
+    DeviceHandle = HlDevice
+    SurfaceHandle = HlSurface
+    PipelineHandle = HlPipeline
+    hl_gpu_error -> CText
+    hl_gpu_request -> DeviceHandle?
+    hl_gpu_ready DeviceHandle -> I32
+    hl_gpu_drop DeviceHandle
+    hl_gpu_surface(device: DeviceHandle, target: window.WindowHandle) -> SurfaceHandle?
+    hl_gpu_offscreen(device: DeviceHandle, width: I32, height: I32) -> SurfaceHandle?
+    hl_gpu_surface_drop SurfaceHandle
+    hl_gpu_pipeline(device: DeviceHandle, source: Text) -> PipelineHandle?
+    hl_gpu_pipeline_drop PipelineHandle
+    hl_gpu_draw(surface: SurfaceHandle, pipeline: PipelineHandle, vertices: I32) -> I32
+}
+
+Device { handle: DeviceHandle }
+Surface { handle: SurfaceHandle }
+Pipeline { handle: PipelineHandle }
+
+request_device -> Result<Device> = hl_gpu_request {
+    Some(handle) Ok(Device { handle: handle })
+    None Err(hl_gpu_error)
+}
+
+Device {
+    drop { hl_gpu_drop(handle) }
+
+    ready -> Result<Bool> {
+        status = hl_gpu_ready(handle)
+        if status < 0 { return Err(hl_gpu_error) }
+        Ok(status == 1)
+    }
+
+    offscreen(width: I32, height: I32) -> Result<Surface> = hl_gpu_offscreen(handle, width, height) {
+        Some(value) Ok(Surface { handle: value })
+        None Err(hl_gpu_error)
+    }
+
+    surface(target: window.Window) -> Result<Surface> = hl_gpu_surface(handle, target.handle) {
+        Some(value) Ok(Surface { handle: value })
+        None Err(hl_gpu_error)
+    }
+
+    pipeline(source: Text) -> Result<Pipeline> = hl_gpu_pipeline(handle, source) {
+        Some(value) Ok(Pipeline { handle: value })
+        None Err(hl_gpu_error)
+    }
+}
+
+Pipeline {
+    drop { hl_gpu_pipeline_drop(handle) }
+}
+
+Surface {
+    drop { hl_gpu_surface_drop(handle) }
+
+    draw(pipeline: Pipeline, vertices: I32) -> Result<Bool> {
+        status = hl_gpu_draw(handle, pipeline.handle, vertices)
+        if status == 0 { return Err(hl_gpu_error) }
+        Ok(status == 1)
+    }
+}

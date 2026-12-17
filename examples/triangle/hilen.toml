@@ -1,0 +1,6 @@
+[package]
+name = "triangle"
+
+[dependencies]
+window = "0.1.0"
+gpu = "0.1.0"

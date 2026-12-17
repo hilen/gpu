@@ -1,0 +1,30 @@
+#pragma once
+#include <webgpu/wgpu.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include "hilen_gpu.h"
+
+typedef struct DeviceState {
+    WGPUInstance instance;
+    WGPUAdapter adapter;
+    WGPUDevice device;
+    WGPUQueue queue;
+    atomic_uint refs;
+    atomic_int status;
+    char failure[2048];
+} DeviceState;
+
+typedef struct PipelineState {
+    DeviceState *owner;
+    WGPURenderPipeline pipeline;
+} PipelineState;
+
+HlSurface hl_gpu_attach(DeviceState *state, HlWindow target, const WGPUSurfaceDescriptor *desc);
+
+typedef struct SurfaceState {
+    DeviceState *owner;
+    HlWindow window;
+    WGPUSurface surface;
+    WGPUTexture texture;
+    int width, height;
+} SurfaceState;
