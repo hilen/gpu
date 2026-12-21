@@ -1,5 +1,8 @@
 #include "hilen_gpu.h"
 #include "render.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <hilen_window_linux.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +57,10 @@ static void validation(WGPUDevice const *device, WGPUErrorType type, WGPUStringV
     failure(data, message);
 }
 
+static void device_lost(WGPUDevice const *device, WGPUDeviceLostReason reason, WGPUStringView message, void *data, void *unused) {
+    failure(data, (WGPUStringView){"graphics device lost", WGPU_STRLEN});
+}
+
 HlDevice hl_gpu_request(void) {
     DeviceState *state = calloc(1, sizeof(*state));
     if (!state || !(state->instance = wgpuCreateInstance(NULL))) {
@@ -76,6 +83,9 @@ int32_t hl_gpu_ready(HlDevice handle) {
         state->status = 0;
         state->refs++;
         WGPUDeviceDescriptor desc = WGPU_DEVICE_DESCRIPTOR_INIT;
+        desc.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+        desc.deviceLostCallbackInfo.callback = device_lost;
+        desc.deviceLostCallbackInfo.userdata1 = state;
         desc.uncapturedErrorCallbackInfo.callback = validation;
         desc.uncapturedErrorCallbackInfo.userdata1 = state;
         WGPURequestDeviceCallbackInfo info = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
@@ -152,6 +162,17 @@ HlSurface hl_gpu_surface(HlDevice handle, HlWindow target) {
         return NULL;
     }
     desc.nextInChain = &metal.chain;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    WGPUSurfaceSourceXlibWindow x11 = WGPU_SURFACE_SOURCE_XLIB_WINDOW_INIT;
+    WGPUSurfaceSourceWaylandSurface wayland = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
+    if (hl_window_x11(target, &x11.display, &x11.window)) {
+        desc.nextInChain = &x11.chain;
+    } else if (hl_window_wayland(target, &wayland.display, &wayland.surface)) {
+        desc.nextInChain = &wayland.chain;
+    } else {
+        fail("window has no X11 or Wayland surface");
+        return NULL;
+    }
 #else
     fail("no native surface backend for this platform");
     return NULL;
@@ -206,7 +227,7 @@ static bool render(PipelineState *pipeline, WGPUTexture texture, int32_t vertice
     color.view = view;
     color.loadOp = WGPULoadOp_Clear;
     color.storeOp = WGPUStoreOp_Store;
-    color.clearValue = (WGPUColor){0.01, 0.02, 0.05, 1};
+    color.clearValue = (WGPUColor){3.0 / 255, 5.0 / 255, 13.0 / 255, 1};
     WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount = 1;
     desc.colorAttachments = &color;
@@ -300,6 +321,7 @@ static bool prepare_upload(SurfaceState *state, int w, int h) {
     desc.format = WGPUTextureFormat_BGRA8Unorm;
     desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
     state->upload = wgpuDeviceCreateTexture(state->owner->device, &desc);
+    if (hl_gpu_ready(state->owner) != 1) return false;
     if (!state->upload) return fail("cannot create image texture");
     WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
     entry.binding = 0;
@@ -328,6 +350,7 @@ int32_t hl_gpu_present_bgra(HlSurface handle, const uint8_t *pixels, size_t coun
     layout.bytesPerRow = w * 4;
     WGPUExtent3D size = {w, h, 1};
     wgpuQueueWriteTexture(state->owner->queue, &dst, pixels, count, &layout, &size);
+    if (hl_gpu_ready(state->owner) != 1) return present(state, texture, false);
     return present(state, texture, render(state->blit, texture, 3, state->binding));
 }
 

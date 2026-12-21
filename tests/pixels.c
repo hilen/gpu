@@ -57,6 +57,13 @@ int main(void) {
         fprintf(stderr, "%s\n", hl_gpu_error());
         return 1;
     }
+    WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+    assert(wgpuAdapterGetInfo(state->adapter, &info) == WGPUStatus_Success);
+    printf("adapter %.*s\n", (int)info.device.length, info.device.data);
+    if (getenv("HILEN_REQUIRE_HARDWARE")) {
+        assert(info.adapterType == WGPUAdapterType_DiscreteGPU || info.adapterType == WGPUAdapterType_IntegratedGPU);
+    }
+    wgpuAdapterInfoFreeMembers(info);
     PipelineState *pipeline = hl_gpu_pipeline(state, source);
     if (!pipeline) {
         fprintf(stderr, "%s\n", hl_gpu_error());
@@ -76,6 +83,12 @@ int main(void) {
     assert(hl_gpu_present_bgra(surface, image[0][0], sizeof image, 256, 256) == 1);
     pixels = read_pixels(state, surface);
     assert(memcmp(pixels, image, sizeof image) == 0);
+    wgpuDeviceDestroy(state->device);
+    assert(!hl_gpu_offscreen(state, 16, 16));
+    assert(hl_gpu_ready(state) == -1);
+    assert(strstr(hl_gpu_error(), "Parent device is lost") || !strcmp(hl_gpu_error(), "graphics device lost"));
+    assert(!hl_gpu_draw(surface, pipeline, 3));
+    assert(!hl_gpu_present_bgra(surface, image[0][0], sizeof image, 256, 256));
     hl_gpu_surface_drop(surface);
     hl_gpu_pipeline_drop(pipeline);
     return 0;
