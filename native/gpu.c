@@ -1,7 +1,12 @@
 #include "hilen_gpu.h"
 #include "render.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <hilen_window_linux.h>
+#elif defined(_WIN32)
+#include <hilen_window_windows.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +167,13 @@ HlSurface hl_gpu_surface(HlDevice handle, HlWindow target) {
         return NULL;
     }
     desc.nextInChain = &metal.chain;
+#elif defined(_WIN32)
+    WGPUSurfaceSourceWindowsHWND win = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
+    if (!hl_window_win32(target, &win.hinstance, &win.hwnd)) {
+        fail(hl_window_error());
+        return NULL;
+    }
+    desc.nextInChain = &win.chain;
 #elif defined(__linux__) && !defined(__ANDROID__)
     WGPUSurfaceSourceXlibWindow x11 = WGPU_SURFACE_SOURCE_XLIB_WINDOW_INIT;
     WGPUSurfaceSourceWaylandSurface wayland = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
@@ -254,6 +266,9 @@ static int acquire(SurfaceState *state, WGPUTexture *texture, int w, int h) {
         return 1;
     }
     int width, height;
+#if TARGET_OS_IOS
+    if (hl_window_suspended(state->window)) return 2;
+#endif
     if (!hl_window_pixels(state->window, &width, &height)) return fail(hl_window_error());
     if (w && (w != width || h != height)) return 2;
     if (width <= 0 || height <= 0) return 2;
@@ -284,6 +299,12 @@ static int acquire(SurfaceState *state, WGPUTexture *texture, int w, int h) {
 
 static int present(SurfaceState *state, WGPUTexture texture, bool ok) {
     if (state->texture) return ok;
+#if TARGET_OS_IOS
+    if (ok && hl_window_suspended(state->window)) {
+        wgpuTextureRelease(texture);
+        return 2;
+    }
+#endif
     if (ok && wgpuSurfacePresent(state->surface) != WGPUStatus_Success)
         ok = fail("cannot present surface");
     wgpuTextureRelease(texture);
