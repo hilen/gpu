@@ -66,9 +66,24 @@ static void device_lost(WGPUDevice const *device, WGPUDeviceLostReason reason, W
     failure(data, (WGPUStringView){"graphics device lost", WGPU_STRLEN});
 }
 
+static WGPUInstance create_instance(void) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    // The Apple Vulkan driver on Linux reports a zero conformance version.
+    WGPUInstanceExtras extras = {
+        .chain.sType = (WGPUSType)WGPUSType_InstanceExtras,
+        .flags = WGPUInstanceFlag_Default | WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter,
+    };
+    WGPUInstanceDescriptor desc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+    desc.nextInChain = &extras.chain;
+    return wgpuCreateInstance(&desc);
+#else
+    return wgpuCreateInstance(NULL);
+#endif
+}
+
 HlDevice hl_gpu_request(void) {
     DeviceState *state = calloc(1, sizeof(*state));
-    if (!state || !(state->instance = wgpuCreateInstance(NULL))) {
+    if (!state || !(state->instance = create_instance())) {
         free(state);
         fail("cannot create WebGPU instance");
         return NULL;
@@ -200,7 +215,9 @@ HlSurface hl_gpu_attach(DeviceState *state, HlWindow target, const WGPUSurfaceDe
     }
     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
     bool supported = false;
+    bool direct_upload = false;
     if (wgpuSurfaceGetCapabilities(surface, state->adapter, &caps) == WGPUStatus_Success) {
+        direct_upload = (caps.usages & WGPUTextureUsage_CopyDst) != 0;
         for (size_t i = 0; i < caps.formatCount; i++)
             if (caps.formats[i] == WGPUTextureFormat_BGRA8Unorm) supported = true;
         wgpuSurfaceCapabilitiesFreeMembers(caps);
@@ -217,6 +234,7 @@ HlSurface hl_gpu_attach(DeviceState *state, HlWindow target, const WGPUSurfaceDe
     result->owner = state;
     result->window = target;
     result->surface = surface;
+    result->direct_upload = direct_upload;
     return result;
 }
 
@@ -275,6 +293,7 @@ static int acquire(SurfaceState *state, WGPUTexture *texture, int w, int h) {
     if (width != state->width || height != state->height) {
         WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
         config.device = state->owner->device;
+        if (state->direct_upload) config.usage |= WGPUTextureUsage_CopyDst;
         config.format = WGPUTextureFormat_BGRA8Unorm;
         config.width = width;
         config.height = height;
@@ -364,13 +383,17 @@ int32_t hl_gpu_present_bgra(HlSurface handle, const uint8_t *pixels, size_t coun
     WGPUTexture texture;
     int status = acquire(state, &texture, w, h);
     if (status != 1) return status;
-    if (!prepare_upload(state, w, h)) return present(state, texture, false);
+    if (!state->direct_upload && !prepare_upload(state, w, h)) return present(state, texture, false);
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-    dst.texture = state->upload;
+    dst.texture = state->direct_upload ? texture : state->upload;
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     layout.bytesPerRow = w * 4;
     WGPUExtent3D size = {w, h, 1};
     wgpuQueueWriteTexture(state->owner->queue, &dst, pixels, count, &layout, &size);
+    if (state->direct_upload) {
+        wgpuQueueSubmit(state->owner->queue, 0, NULL);
+        return present(state, texture, hl_gpu_ready(state->owner) == 1);
+    }
     if (hl_gpu_ready(state->owner) != 1) return present(state, texture, false);
     return present(state, texture, render(state->blit, texture, 3, state->binding));
 }
