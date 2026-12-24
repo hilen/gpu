@@ -34,7 +34,7 @@ package: $(LIB)
 $(WGPU)/lib/libwgpu_native.a: $(WGPU_ZIP)
 	mkdir -p $(WGPU)
 ifndef WGPU_ZIP
-	gh release download $(VERSION) -R gfx-rs/wgpu-native -p $(ZIP) -D $(WGPU) --clobber
+	curl -fsSL -o $(WGPU)/$(ZIP) https://github.com/gfx-rs/wgpu-native/releases/download/$(VERSION)/$(ZIP)
 endif
 	printf '%s  %s\n' $(SHA256) "$(ARCHIVE)" | shasum -a 256 -c -
 	unzip -oq "$(ARCHIVE)" -d $(WGPU)
