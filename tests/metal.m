@@ -33,6 +33,7 @@ int main(void) {
         assert(layer.drawableSize.width == 480 && layer.drawableSize.height == 320);
         static uint8_t pixels[320][480][4];
         assert(hl_gpu_present_bgra(surface, pixels[0][0], 4, 480, 320) == 0);
+        assert(hl_gpu_present_bgra(surface, pixels[0][0], 320 * 320 * 4, 320, 320) == HL_FRAME_RESIZED);
         int status = hl_gpu_present_bgra(surface, pixels[0][0], sizeof pixels, 480, 320);
         if (!status) fprintf(stderr, "%s\n", hl_gpu_error());
         assert(status == 1);

@@ -1,5 +1,9 @@
 #pragma once
+#ifdef HILEN_GPU_DAWN
+#include <webgpu/webgpu.h>
+#else
 #include <webgpu/wgpu.h>
+#endif
 #include <stdatomic.h>
 #include <stdbool.h>
 #include "hilen_gpu.h"

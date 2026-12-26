@@ -1,4 +1,5 @@
 VERSION = v29.0.1.1
+GPU_BACKEND ?= wgpu-native
 SYSTEM = $(shell uname -s)
 ARCH = $(shell uname -m)
 ifeq ($(SYSTEM),Linux)
@@ -25,11 +26,69 @@ ARCHIVE = $(or $(WGPU_ZIP),$(WGPU)/$(ZIP))
 WINDOW ?= target/window-0.3.0
 REGISTRY = https://libs.hilen.dev/window/0.3.0
 LIB = target/package/libhilen_gpu.a
-FLAGS = -Inative -I$(WGPU)/include -I$(WINDOW)
+ifeq ($(GPU_BACKEND),dawn)
+ifneq ($(SYSTEM)-$(ARCH),Darwin-arm64)
+$(error Dawn requires macOS ARM64)
+endif
+DAWN_RELEASE = v20261223.164059
+DAWN_REVISION = 5f44e9a4bbf8a56a2829486be47347f532fe0df6
+DAWN = target/dawn/$(DAWN_REVISION)
+DAWN_HEADERS = Dawn-$(DAWN_REVISION)-macos-latest-Release
+DAWN_FRAMEWORK = dawn-apple-$(DAWN_REVISION).xcframework
+DAWN_HEADER = $(DAWN)/$(DAWN_HEADERS)/include/dawn/webgpu.h
+DAWN_LICENSE = $(DAWN)/LICENSE.txt
+WEBGPU_LIB = $(DAWN)/libwebgpu_dawn.a
+BACKEND_REVISION = $(DAWN_REVISION)
+BACKEND_KEY = dawn-$(DAWN_REVISION)-xcframework
+WEBGPU_FLAGS = -DHILEN_GPU_DAWN -I$(DAWN)/$(DAWN_HEADERS)/include
+else ifeq ($(GPU_BACKEND),wgpu-native)
+WEBGPU_LIB = $(WGPU)/lib/libwgpu_native.a
+BACKEND_REVISION = $(VERSION)
+BACKEND_KEY = wgpu-native-$(VERSION)
+WEBGPU_FLAGS = -I$(WGPU)/include
+else
+$(error Unsupported GPU_BACKEND $(GPU_BACKEND))
+endif
+BUILD = target/$(SYSTEM)-$(ARCH)/$(BACKEND_KEY)
+BACKEND_LIB = $(BUILD)/libhilen_gpu.a
+FLAGS = -Inative $(WEBGPU_FLAGS) -I$(WINDOW)
+FLAGS += -DHILEN_GPU_BACKEND='"$(GPU_BACKEND)"' -DHILEN_GPU_REVISION='"$(BACKEND_REVISION)"'
 SHADER = examples/triangle/triangle.wgsl
 
 .PHONY: package check
-package: $(LIB)
+package: $(BACKEND_LIB) $(DAWN_LICENSE)
+	mkdir -p $(dir $(LIB))
+	cmp -s $(BACKEND_LIB) $(LIB) || cp $(BACKEND_LIB) $(LIB)
+	cp native/hilen_gpu.h $(dir $(LIB))
+	cat native/LICENSE.txt $(DAWN_LICENSE) > $(dir $(LIB))LICENSE.txt
+
+ifeq ($(GPU_BACKEND),dawn)
+DAWN_RELEASE_URL = https://github.com/google/dawn/releases/download/$(DAWN_RELEASE)
+DAWN_MAC_ARCHIVE = $(DAWN_FRAMEWORK)/macos-arm64_x86_64/libwebgpu_dawn.a
+
+$(WEBGPU_LIB):
+	mkdir -p $(DAWN)
+	curl -fsSL --retry 2 -o $(DAWN)/framework.tar.gz.part $(DAWN_RELEASE_URL)/$(DAWN_FRAMEWORK).tar.gz
+	printf '%s  %s\n' 4495c00d320fa7f416c87c4bb1eae7bd046892ad981daf6ddd3485223ec89357 $(DAWN)/framework.tar.gz.part | shasum -a 256 -c -
+	tar xf $(DAWN)/framework.tar.gz.part -C $(DAWN) $(DAWN_MAC_ARCHIVE)
+	lipo -thin arm64 $(DAWN)/$(DAWN_MAC_ARCHIVE) -output $@.part
+	mv $@.part $@
+	rm $(DAWN)/framework.tar.gz.part $(DAWN)/$(DAWN_MAC_ARCHIVE)
+
+$(DAWN_HEADER):
+	mkdir -p $(DAWN)
+	curl -fsSL --retry 2 -o $(DAWN)/headers.tar.gz.part $(DAWN_RELEASE_URL)/$(DAWN_HEADERS).tar.gz
+	printf '%s  %s\n' 984be03516fc108935e657d6dbdf998e9183c2317ebc526a50df4afd0c33dfb2 $(DAWN)/headers.tar.gz.part | shasum -a 256 -c -
+	tar xf $(DAWN)/headers.tar.gz.part -C $(DAWN) $(DAWN_HEADERS)/include
+	rm $(DAWN)/headers.tar.gz.part
+	touch $@
+
+$(DAWN_LICENSE):
+	mkdir -p $(DAWN)
+	curl -fsSL --retry 2 -o $@.part https://raw.githubusercontent.com/google/dawn/$(DAWN_REVISION)/LICENSE
+	printf '%s  %s\n' 1c43dfd13b306e5bac47839ea90cd1882249a75c92963ade400d4c1165e42228 $@.part | shasum -a 256 -c -
+	mv $@.part $@
+endif
 
 $(WGPU)/lib/libwgpu_native.a: $(WGPU_ZIP)
 	mkdir -p $(WGPU)
@@ -52,30 +111,28 @@ target/window-0.3.0/libhilen_window.a:
 	printf '%s  %s\n' e93676c51692d3ed1a3d98b394661d76d9ad292a8168ccf1d88873ea889952ca $@.part | shasum -a 256 -c -
 	mv $@.part $@
 
-$(LIB): native/gpu.c native/hilen_gpu.h native/render.h native/LICENSE.txt $(WINDOW)/hilen_window.h $(HEADERS) $(WGPU)/lib/libwgpu_native.a Makefile
+$(BACKEND_LIB): native/gpu.c native/hilen_gpu.h native/render.h $(WINDOW)/hilen_window.h $(HEADERS) $(WEBGPU_LIB) $(DAWN_HEADER) Makefile
 	mkdir -p $(@D)
-	$(CC) -std=c23 -O2 $(FLAGS) -c $< -o target/gpu.o
+	$(CC) -std=c23 -O2 $(FLAGS) -c $< -o $(@D)/gpu.o
 ifeq ($(SYSTEM),Linux)
-	cp $(WGPU)/lib/libwgpu_native.a $@
-	$(AR) rcs $@ target/gpu.o
+	cp $(WEBGPU_LIB) $@
+	$(AR) rcs $@ $(@D)/gpu.o
 else
-	/usr/bin/libtool -static -o $@ target/gpu.o $(WGPU)/lib/libwgpu_native.a
+	/usr/bin/libtool -static -o $@ $(@D)/gpu.o $(WEBGPU_LIB)
 endif
-	cp native/hilen_gpu.h native/LICENSE.txt $(@D)/
+$(BUILD)/test-metal: tests/metal.m $(BACKEND_LIB) $(WINDOW)/libhilen_window.a
+	$(CC) -fobjc-arc $(FLAGS) $^ $(LDLIBS) -o $@
 
-target/test-metal: tests/metal.m $(LIB) $(WINDOW)/libhilen_window.a
-	$(CC) -fobjc-arc $(FLAGS) $^ -o $@
-
-target/test-%: tests/%.c $(LIB) $(WINDOW)/libhilen_window.a
+$(BUILD)/test-%: tests/%.c $(BACKEND_LIB) $(WINDOW)/libhilen_window.a
 	$(CC) -std=c23 $(FLAGS) $^ $(LDLIBS) -o $@
 
 ifeq ($(SYSTEM),Linux)
-check: target/test-pixels
-	target/test-pixels < $(SHADER)
+check: $(BUILD)/test-pixels
+	$(BUILD)/test-pixels < $(SHADER)
 else
-check: target/test-metal target/test-pixels
-	SDL_VIDEO_DRIVER=dummy target/test-metal < $(SHADER)
-	target/test-pixels < $(SHADER)
+check: $(BUILD)/test-metal $(BUILD)/test-pixels
+	SDL_VIDEO_DRIVER=dummy $(BUILD)/test-metal < $(SHADER)
+	$(BUILD)/test-pixels < $(SHADER)
 endif
 
 .PHONY: package-ios package-ios-simulator

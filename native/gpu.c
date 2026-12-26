@@ -12,6 +12,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef HILEN_GPU_DAWN
+__asm__(".linker_option \"-lc++\"\n"
+        ".linker_option \"-framework\", \"Cocoa\"\n"
+        ".linker_option \"-framework\", \"CoreFoundation\"\n"
+        ".linker_option \"-framework\", \"Foundation\"\n"
+        ".linker_option \"-framework\", \"IOKit\"\n"
+        ".linker_option \"-framework\", \"IOSurface\"\n"
+        ".linker_option \"-framework\", \"Metal\"\n"
+        ".linker_option \"-framework\", \"QuartzCore\"\n");
+#endif
+
 static _Thread_local char error[2048];
 
 const char *hl_gpu_error(void) {
@@ -81,6 +92,20 @@ static WGPUInstance create_instance(void) {
 #endif
 }
 
+#if defined(HILEN_GPU_BACKEND) && defined(HILEN_GPU_REVISION)
+static void report_adapter(WGPUAdapter adapter) {
+    if (!getenv("HILEN_GPU_DIAGNOSTICS")) return;
+    WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+    if (wgpuAdapterGetInfo(adapter, &info) != WGPUStatus_Success) return;
+    const char *api = info.backendType == WGPUBackendType_Metal ? "Metal" :
+                      info.backendType == WGPUBackendType_Vulkan ? "Vulkan" :
+                      info.backendType == WGPUBackendType_D3D12 ? "D3D12" : "other";
+    fprintf(stderr, "%s %s, %s, adapter %.*s\n", HILEN_GPU_BACKEND, HILEN_GPU_REVISION,
+            api, (int)info.device.length, info.device.data ? info.device.data : "");
+    wgpuAdapterInfoFreeMembers(info);
+}
+#endif
+
 HlDevice hl_gpu_request(void) {
     DeviceState *state = calloc(1, sizeof(*state));
     if (!state || !(state->instance = create_instance())) {
@@ -99,6 +124,9 @@ HlDevice hl_gpu_request(void) {
 
 int32_t hl_gpu_ready(HlDevice handle) {
     DeviceState *state = handle;
+#ifdef HILEN_GPU_DAWN
+    wgpuInstanceProcessEvents(state->instance);
+#endif
     if (state->status == 2) {
         state->status = 0;
         state->refs++;
@@ -122,7 +150,12 @@ int32_t hl_gpu_ready(HlDevice handle) {
         fail("device request pending");
         return 0;
     }
-    if (!state->queue) state->queue = wgpuDeviceGetQueue(state->device);
+    if (!state->queue) {
+        state->queue = wgpuDeviceGetQueue(state->device);
+#if defined(HILEN_GPU_BACKEND) && defined(HILEN_GPU_REVISION)
+        report_adapter(state->adapter);
+#endif
+    }
     return 1;
 }
 
@@ -285,11 +318,11 @@ static int acquire(SurfaceState *state, WGPUTexture *texture, int w, int h) {
     }
     int width, height;
 #if TARGET_OS_IOS
-    if (hl_window_suspended(state->window)) return 2;
+    if (hl_window_suspended(state->window)) return HL_FRAME_HIDDEN;
 #endif
     if (!hl_window_pixels(state->window, &width, &height)) return fail(hl_window_error());
-    if (w && (w != width || h != height)) return 2;
-    if (width <= 0 || height <= 0) return 2;
+    if (width <= 0 || height <= 0) return HL_FRAME_HIDDEN;
+    if (w && (w != width || h != height)) return HL_FRAME_RESIZED;
     if (width != state->width || height != state->height) {
         WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
         config.device = state->owner->device;
@@ -304,10 +337,12 @@ static int acquire(SurfaceState *state, WGPUTexture *texture, int w, int h) {
     }
     WGPUSurfaceTexture frame = WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(state->surface, &frame);
-    if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout ||
-        (uint32_t)frame.status == WGPUSurfaceGetCurrentTextureStatus_Occluded) return 2;
+    if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout) return HL_FRAME_RETRY;
+#ifndef HILEN_GPU_DAWN
+    if ((uint32_t)frame.status == WGPUSurfaceGetCurrentTextureStatus_Occluded) return HL_FRAME_HIDDEN;
+#endif
     if (frame.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal) state->width = 0;
-    if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated) return 2;
+    if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Outdated) return HL_FRAME_RESIZED;
     if (!frame.texture) {
         snprintf(error, sizeof(error), "cannot acquire surface texture, status %u", (unsigned)frame.status);
         return 0;
@@ -321,7 +356,7 @@ static int present(SurfaceState *state, WGPUTexture texture, bool ok) {
 #if TARGET_OS_IOS
     if (ok && hl_window_suspended(state->window)) {
         wgpuTextureRelease(texture);
-        return 2;
+        return HL_FRAME_HIDDEN;
     }
 #endif
     if (ok && wgpuSurfacePresent(state->surface) != WGPUStatus_Success)
@@ -377,9 +412,18 @@ static bool prepare_upload(SurfaceState *state, int w, int h) {
 }
 
 int32_t hl_gpu_present_bgra(HlSurface handle, const uint8_t *pixels, size_t count, int32_t w, int32_t h) {
-    SurfaceState *state = handle;
     if (!pixels || w <= 0 || h <= 0 || w > INT32_MAX / 4 || count != (size_t)w * h * 4)
         return fail("expected four bytes per pixel");
+    return hl_gpu_present_bgra_rows(handle, pixels, count, w, h, (size_t)w * 4);
+}
+
+int32_t hl_gpu_present_bgra_rows(HlSurface handle, const uint8_t *pixels, size_t count, int32_t w, int32_t h, size_t stride) {
+    SurfaceState *state = handle;
+    if (!pixels || w <= 0 || h <= 0 || w > INT32_MAX / 4)
+        return fail("invalid image");
+    size_t row = (size_t)w * 4;
+    if (stride < row || stride >= UINT32_MAX || stride % 4 || count < row || (count - row) / stride < (size_t)h - 1)
+        return fail("invalid image row stride or byte count");
     WGPUTexture texture;
     int status = acquire(state, &texture, w, h);
     if (status != 1) return status;
@@ -387,7 +431,7 @@ int32_t hl_gpu_present_bgra(HlSurface handle, const uint8_t *pixels, size_t coun
     WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture = state->direct_upload ? texture : state->upload;
     WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    layout.bytesPerRow = w * 4;
+    layout.bytesPerRow = (uint32_t)stride;
     WGPUExtent3D size = {w, h, 1};
     wgpuQueueWriteTexture(state->owner->queue, &dst, pixels, count, &layout, &size);
     if (state->direct_upload) {

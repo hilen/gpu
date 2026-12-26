@@ -5,3 +5,7 @@ DeviceHandle
 SurfaceHandle
 PipelineHandle
 request_device
+request_surface
+WindowSurface
+FrameOutcome
+frame_outcome

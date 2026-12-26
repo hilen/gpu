@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef HILEN_GPU_DAWN
+#include <time.h>
+#endif
 
 static void mapped(WGPUMapAsyncStatus status, WGPUStringView message, void *data, void *unused) {
     atomic_int *ready = data;
@@ -27,11 +30,22 @@ static const uint8_t *read_pixels(DeviceState *state, SurfaceState *surface) {
     wgpuQueueSubmit(state->queue, 1, &commands);
     atomic_int ready = 0;
     WGPUBufferMapCallbackInfo info = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+#ifdef HILEN_GPU_DAWN
+    info.mode = WGPUCallbackMode_AllowProcessEvents;
+#else
     info.mode = WGPUCallbackMode_AllowSpontaneous;
+#endif
     info.callback = mapped;
     info.userdata1 = &ready;
     wgpuBufferMapAsync(output, WGPUMapMode_Read, 0, buffer.size, info);
+#ifdef HILEN_GPU_DAWN
+    for (int i = 0; i < 5000 && !ready; i++) {
+        wgpuInstanceProcessEvents(state->instance);
+        if (!ready) nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
+    }
+#else
     wgpuDevicePoll(state->device, true, NULL);
+#endif
     assert(ready == 1);
     const uint8_t *pixels = wgpuBufferGetConstMappedRange(output, 0, buffer.size);
     assert(pixels);
@@ -60,6 +74,9 @@ int main(void) {
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
     assert(wgpuAdapterGetInfo(state->adapter, &info) == WGPUStatus_Success);
     printf("adapter %.*s\n", (int)info.device.length, info.device.data);
+#ifdef __APPLE__
+    assert(info.backendType == WGPUBackendType_Metal);
+#endif
     if (getenv("HILEN_REQUIRE_HARDWARE")) {
         assert(info.adapterType == WGPUAdapterType_DiscreteGPU || info.adapterType == WGPUAdapterType_IntegratedGPU);
     }
@@ -81,6 +98,16 @@ int main(void) {
     image[0][0][2] = 201;
     image[255][255][0] = 73;
     assert(hl_gpu_present_bgra(surface, image[0][0], sizeof image, 256, 256) == 1);
+    pixels = read_pixels(state, surface);
+    assert(memcmp(pixels, image, sizeof image) == 0);
+    static uint8_t padded[256][256 * 4 + 16];
+    for (size_t i = 0; i < 256; i++) {
+        memcpy(padded[i], image[i], sizeof image[i]);
+        memset(padded[i] + sizeof image[i], 255, 16);
+    }
+    size_t count = sizeof padded - 16;
+    assert(!hl_gpu_present_bgra_rows(surface, padded[0], count - 1, 256, 256, sizeof padded[0]));
+    assert(hl_gpu_present_bgra_rows(surface, padded[0], count, 256, 256, sizeof padded[0]) == HL_FRAME_PRESENTED);
     pixels = read_pixels(state, surface);
     assert(memcmp(pixels, image, sizeof image) == 0);
     wgpuDeviceDestroy(state->device);

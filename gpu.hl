@@ -1,3 +1,6 @@
+import std.thread
+import std.time
+
 import C "hilen_gpu" <hilen_gpu.h> {
     DeviceHandle = HlDevice
     SurfaceHandle = HlSurface
@@ -19,9 +22,53 @@ Device { handle: DeviceHandle }
 Surface { handle: SurfaceHandle }
 Pipeline { handle: PipelineHandle }
 
+WindowSurface {
+    device: Device
+    surface: Surface
+}
+
+FrameOutcome {
+    Presented
+    Retry
+    Resized
+    Hidden
+}
+
+frame_outcome(status: I32) -> Result<FrameOutcome> {
+    if status == 1 {
+        return Ok(Presented)
+    }
+    if status == 2 {
+        return Ok(Retry)
+    }
+    if status == 3 {
+        return Ok(Resized)
+    }
+    if status == 4 {
+        return Ok(Hidden)
+    }
+    Err(hl_gpu_error)
+}
+
 request_device -> Result<Device> = hl_gpu_request {
     Some(handle) Ok(Device { handle: handle })
     None Err(hl_gpu_error)
+}
+
+request_surface(target: window.Window, timeout: F64) -> Result<WindowSurface?> {
+    device = request_device?
+    end = clock + timeout
+    while not device.ready? {
+        if target.poll == window.Event.Close {
+            return Ok(None)
+        }
+        if clock >= end {
+            return Err("device request timed out")
+        }
+        sleep(0.001).join
+    }
+    surface = device.surface(target)?
+    Ok(Some(WindowSurface { device: device surface: surface }))
 }
 
 Device {
@@ -56,15 +103,15 @@ Pipeline {
 Surface {
     drop { hl_gpu_surface_drop(handle) }
 
-    present_bgra(pixels: [U8], width: I32, height: I32) -> Result<Bool> {
-        status = hl_gpu_present_bgra(handle, pixels, width, height)
-        if status == 0 { return Err(hl_gpu_error) }
-        Ok(status == 1)
+    present_bgra(pixels: [U8], width: I32, height: I32) -> Result<Bool> = Ok(present_frame(pixels, width, height)? == Presented)
+
+    present_frame(pixels: [U8], width: I32, height: I32) -> Result<FrameOutcome> {
+        frame_outcome(hl_gpu_present_bgra(handle, pixels, width, height))
     }
 
-    draw(pipeline: Pipeline, vertices: I32) -> Result<Bool> {
-        status = hl_gpu_draw(handle, pipeline.handle, vertices)
-        if status == 0 { return Err(hl_gpu_error) }
-        Ok(status == 1)
+    draw(pipeline: Pipeline, vertices: I32) -> Result<Bool> = Ok(draw_frame(pipeline, vertices)? == Presented)
+
+    draw_frame(pipeline: Pipeline, vertices: I32) -> Result<FrameOutcome> {
+        frame_outcome(hl_gpu_draw(handle, pipeline.handle, vertices))
     }
 }

@@ -1,0 +1,14 @@
+# Hilen GPU
+
+The package provides devices, pipelines and surfaces for Hilen graphics.
+The native build uses wgpu-native by default. On macOS ARM64, set
+`GPU_BACKEND=dawn` when running `make package` to build with Dawn and Metal.
+Both backends publish their selected archive under `target/package`.
+
+Use `request_surface` on the window thread to get a ready device and
+surface. Keep the returned owner alive while drawing. For offscreen
+rendering, request a device and then create an offscreen surface.
+Set `HILEN_GPU_DIAGNOSTICS=1` to print the backend, revision and adapter.
+
+Run `make check` with the selected backend to test shader rendering, pixel
+upload and readback, device loss, and Metal layer resizing on macOS.
