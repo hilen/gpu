@@ -4,6 +4,9 @@ The package provides devices, pipelines and surfaces for Hilen graphics.
 The native build uses wgpu-native by default. On macOS ARM64, set
 `GPU_BACKEND=dawn` when running `make package` to build with Dawn and Metal.
 Both backends publish their selected archive under `target/package`.
+On Apple silicon, `make package-ios-simulator GPU_BACKEND=dawn` builds the
+Dawn archive for the iOS simulator in `target/ios-simulator`. Build the
+matching `window` package first.
 
 Use `request_surface` on the window thread to get a ready device and
 surface. Keep the returned owner alive while drawing. For offscreen

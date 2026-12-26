@@ -64,16 +64,20 @@ package: $(BACKEND_LIB) $(DAWN_LICENSE)
 
 ifeq ($(GPU_BACKEND),dawn)
 DAWN_RELEASE_URL = https://github.com/google/dawn/releases/download/$(DAWN_RELEASE)
+DAWN_ARCHIVE = $(DAWN)/$(DAWN_FRAMEWORK).tar.gz
 DAWN_MAC_ARCHIVE = $(DAWN_FRAMEWORK)/macos-arm64_x86_64/libwebgpu_dawn.a
 
-$(WEBGPU_LIB):
+$(DAWN_ARCHIVE):
 	mkdir -p $(DAWN)
-	curl -fsSL --retry 2 -o $(DAWN)/framework.tar.gz.part $(DAWN_RELEASE_URL)/$(DAWN_FRAMEWORK).tar.gz
-	printf '%s  %s\n' 4495c00d320fa7f416c87c4bb1eae7bd046892ad981daf6ddd3485223ec89357 $(DAWN)/framework.tar.gz.part | shasum -a 256 -c -
-	tar xf $(DAWN)/framework.tar.gz.part -C $(DAWN) $(DAWN_MAC_ARCHIVE)
+	curl -fsSL --retry 2 -o $@.part $(DAWN_RELEASE_URL)/$(DAWN_FRAMEWORK).tar.gz
+	printf '%s  %s\n' 4495c00d320fa7f416c87c4bb1eae7bd046892ad981daf6ddd3485223ec89357 $@.part | shasum -a 256 -c -
+	mv $@.part $@
+
+$(WEBGPU_LIB): $(DAWN_ARCHIVE)
+	tar xf $< -C $(DAWN) $(DAWN_MAC_ARCHIVE)
 	lipo -thin arm64 $(DAWN)/$(DAWN_MAC_ARCHIVE) -output $@.part
 	mv $@.part $@
-	rm $(DAWN)/framework.tar.gz.part $(DAWN)/$(DAWN_MAC_ARCHIVE)
+	rm $(DAWN)/$(DAWN_MAC_ARCHIVE)
 
 $(DAWN_HEADER):
 	mkdir -p $(DAWN)
@@ -144,11 +148,34 @@ package-ios-simulator:
 ifdef IOS_TARGET
 IOS_DIR = target/$(IOS_TARGET)
 IOS_WINDOW = ../window/target/$(IOS_TARGET)
-.PHONY: ios-archive
-ios-archive: $(IOS_DIR)/libhilen_gpu.a
-$(IOS_DIR)/libhilen_gpu.a: native/gpu.c native/hilen_gpu.h native/render.h native/LICENSE.txt $(IOS_WINDOW)/hilen_window.h $(WGPU)/lib/libwgpu_native.a Makefile
+IOS_BUILD = $(IOS_DIR)/$(BACKEND_KEY)
+ifeq ($(GPU_BACKEND),dawn)
+IOS_DAWN_SLICE = $(if $(IOS_SUFFIX),ios-arm64_x86_64-simulator,ios-arm64)
+IOS_DAWN_ARCHIVE = $(DAWN_FRAMEWORK)/$(IOS_DAWN_SLICE)/libwebgpu_dawn.a
+IOS_BACKEND = $(IOS_BUILD)/libwebgpu_dawn.a
+
+$(IOS_BACKEND): $(DAWN_ARCHIVE)
 	mkdir -p $(@D)
-	xcrun --sdk $(IOS_SDK) clang -target arm64-apple-ios16.0$(IOS_SUFFIX) -std=c23 -O2 -I$(WGPU)/include -I$(IOS_WINDOW) -c $< -o $(@D)/gpu.o
-	/usr/bin/libtool -static -o $@ $(@D)/gpu.o $(WGPU)/lib/libwgpu_native.a
-	cp native/hilen_gpu.h native/LICENSE.txt $(@D)/
+	tar -xOf $< $(IOS_DAWN_ARCHIVE) > $@.universal
+ifeq ($(IOS_SUFFIX),-simulator)
+	lipo -thin arm64 $@.universal -output $@.part
+	mv $@.part $@
+	rm $@.universal
+else
+	mv $@.universal $@
+endif
+else
+IOS_BACKEND = $(WGPU)/lib/libwgpu_native.a
+endif
+
+.PHONY: ios-archive
+ios-archive: $(IOS_BUILD)/libhilen_gpu.a $(DAWN_LICENSE)
+	cmp -s $< $(IOS_DIR)/libhilen_gpu.a || cp $< $(IOS_DIR)/libhilen_gpu.a
+	cp native/hilen_gpu.h $(IOS_DIR)/
+	cat native/LICENSE.txt $(DAWN_LICENSE) > $(IOS_DIR)/LICENSE.txt
+
+$(IOS_BUILD)/libhilen_gpu.a: native/gpu.c native/hilen_gpu.h native/render.h $(IOS_WINDOW)/hilen_window.h $(IOS_BACKEND) $(DAWN_HEADER) Makefile
+	mkdir -p $(@D)
+	xcrun --sdk $(IOS_SDK) clang -target arm64-apple-ios16.0$(IOS_SUFFIX) -std=c23 -O2 $(WEBGPU_FLAGS) -I$(IOS_WINDOW) -c $< -o $(@D)/gpu.o
+	/usr/bin/libtool -static -o $@ $(@D)/gpu.o $(IOS_BACKEND)
 endif

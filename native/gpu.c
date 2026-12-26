@@ -13,8 +13,10 @@
 #include <string.h>
 
 #ifdef HILEN_GPU_DAWN
+#if !TARGET_OS_IOS
+__asm__(".linker_option \"-framework\", \"Cocoa\"");
+#endif
 __asm__(".linker_option \"-lc++\"\n"
-        ".linker_option \"-framework\", \"Cocoa\"\n"
         ".linker_option \"-framework\", \"CoreFoundation\"\n"
         ".linker_option \"-framework\", \"Foundation\"\n"
         ".linker_option \"-framework\", \"IOKit\"\n"
