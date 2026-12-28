@@ -51,6 +51,7 @@ $(error Unsupported GPU_BACKEND $(GPU_BACKEND))
 endif
 BUILD = target/$(SYSTEM)-$(ARCH)/$(BACKEND_KEY)
 BACKEND_LIB = $(BUILD)/libhilen_gpu.a
+OBJECTS = $(BUILD)/gpu.o $(BUILD)/paint.o
 FLAGS = -Inative $(WEBGPU_FLAGS) -I$(WINDOW)
 FLAGS += -DHILEN_GPU_BACKEND='"$(GPU_BACKEND)"' -DHILEN_GPU_REVISION='"$(BACKEND_REVISION)"'
 SHADER = examples/triangle/triangle.wgsl
@@ -115,14 +116,16 @@ target/window-0.3.0/libhilen_window.a:
 	printf '%s  %s\n' e93676c51692d3ed1a3d98b394661d76d9ad292a8168ccf1d88873ea889952ca $@.part | shasum -a 256 -c -
 	mv $@.part $@
 
-$(BACKEND_LIB): native/gpu.c native/hilen_gpu.h native/render.h $(WINDOW)/hilen_window.h $(HEADERS) $(WEBGPU_LIB) $(DAWN_HEADER) Makefile
+$(BUILD)/%.o: native/%.c native/hilen_gpu.h native/render.h $(WINDOW)/hilen_window.h $(HEADERS) $(WEBGPU_LIB) $(DAWN_HEADER) Makefile
 	mkdir -p $(@D)
-	$(CC) -std=c23 -O2 $(FLAGS) -c $< -o $(@D)/gpu.o
+	$(CC) -std=c23 -O2 $(FLAGS) -c $< -o $@
+
+$(BACKEND_LIB): $(OBJECTS) $(WEBGPU_LIB)
 ifeq ($(SYSTEM),Linux)
 	cp $(WEBGPU_LIB) $@
-	$(AR) rcs $@ $(@D)/gpu.o
+	$(AR) rcs $@ $(OBJECTS)
 else
-	/usr/bin/libtool -static -o $@ $(@D)/gpu.o $(WEBGPU_LIB)
+	/usr/bin/libtool -static -o $@ $^
 endif
 $(BUILD)/test-metal: tests/metal.m $(BACKEND_LIB) $(WINDOW)/libhilen_window.a
 	$(CC) -fobjc-arc $(FLAGS) $^ $(LDLIBS) -o $@
@@ -138,6 +141,11 @@ check: $(BUILD)/test-metal $(BUILD)/test-pixels
 	SDL_VIDEO_DRIVER=dummy $(BUILD)/test-metal < $(SHADER)
 	$(BUILD)/test-pixels < $(SHADER)
 endif
+
+.PHONY: clang-format-config
+clang-format-config:
+	git submodule update --init -- tooling
+	$(MAKE) -f tooling/clang-format.mk clang-format-config
 
 .PHONY: package-ios package-ios-simulator
 package-ios:
@@ -174,8 +182,10 @@ ios-archive: $(IOS_BUILD)/libhilen_gpu.a $(DAWN_LICENSE)
 	cp native/hilen_gpu.h $(IOS_DIR)/
 	cat native/LICENSE.txt $(DAWN_LICENSE) > $(IOS_DIR)/LICENSE.txt
 
-$(IOS_BUILD)/libhilen_gpu.a: native/gpu.c native/hilen_gpu.h native/render.h $(IOS_WINDOW)/hilen_window.h $(IOS_BACKEND) $(DAWN_HEADER) Makefile
+$(IOS_BUILD)/%.o: native/%.c native/hilen_gpu.h native/render.h $(IOS_WINDOW)/hilen_window.h $(IOS_BACKEND) $(DAWN_HEADER) Makefile
 	mkdir -p $(@D)
-	xcrun --sdk $(IOS_SDK) clang -target arm64-apple-ios16.0$(IOS_SUFFIX) -std=c23 -O2 $(WEBGPU_FLAGS) -I$(IOS_WINDOW) -c $< -o $(@D)/gpu.o
-	/usr/bin/libtool -static -o $@ $(@D)/gpu.o $(IOS_BACKEND)
+	xcrun --sdk $(IOS_SDK) clang -target arm64-apple-ios16.0$(IOS_SUFFIX) -std=c23 -O2 $(WEBGPU_FLAGS) -I$(IOS_WINDOW) -c $< -o $@
+
+$(IOS_BUILD)/libhilen_gpu.a: $(IOS_BUILD)/gpu.o $(IOS_BUILD)/paint.o $(IOS_BACKEND)
+	/usr/bin/libtool -static -o $@ $^
 endif

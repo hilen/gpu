@@ -1,3 +1,4 @@
 /target/
+/.clang-format
 /*.hllib
 /examples/triangle/target/

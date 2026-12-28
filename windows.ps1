@@ -24,8 +24,9 @@ if ((Get-FileHash $Archive).Hash -ne "d471e3614733c1d4ddd61bfd19868356477d0d37bf
 tar -xf $Archive -C $wgpu
 $flags = "-std=c23", "-Inative", "-I$wgpu/include", "-I$Window"
 gcc @flags -O2 -c native/gpu.c -o target/gpu.o
+gcc @flags -O2 -c native/paint.c -o target/paint.o
 Copy-Item "$wgpu/lib/libwgpu_native.a" "$package/libhilen_gpu.a" -Force
-ar rcs "$package/libhilen_gpu.a" target/gpu.o
+ar rcs "$package/libhilen_gpu.a" target/gpu.o target/paint.o
 Copy-Item native/hilen_gpu.h,native/LICENSE.txt $package
 if ($Tests) {
     if (!(Test-Path "$Window/libhilen_window.a")) {

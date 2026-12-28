@@ -19,20 +19,24 @@ typedef struct DeviceState {
 } DeviceState;
 
 typedef struct PipelineState {
-    DeviceState *owner;
+    DeviceState* owner;
     WGPURenderPipeline pipeline;
 } PipelineState;
 
-HlSurface hl_gpu_attach(DeviceState *state, HlWindow target, const WGPUSurfaceDescriptor *desc);
+HlSurface hl_gpu_attach(DeviceState* state, HlWindow target, const WGPUSurfaceDescriptor* desc);
 
 typedef struct SurfaceState {
-    DeviceState *owner;
+    DeviceState* owner;
     HlWindow window;
     WGPUSurface surface;
     bool direct_upload;
     WGPUTexture texture;
     int width, height;
-    PipelineState *blit;
+    PipelineState* blit;
     WGPUTexture upload;
     WGPUBindGroup binding;
 } SurfaceState;
+
+bool hl_gpu_fail(const char* reason);
+int hl_gpu_acquire(SurfaceState* state, WGPUTexture* texture, int width, int height);
+int hl_gpu_present(SurfaceState* state, WGPUTexture texture, bool ok);
