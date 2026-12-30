@@ -16,6 +16,8 @@ Set `HILEN_GPU_DIAGNOSTICS=1` to print the backend, revision and adapter.
 The shared native painter submits ordered draw batches. It accepts
 color textures and glyph masks, and applies rectangular and stencil
 clips while rendering to a window or an offscreen surface.
+Use `hl_gpu_paint_new_samples` with 4 samples to smooth edges. The default
+painter uses 1 sample.
 
 Run `make check` with the selected backend to test shader rendering, pixel
 upload and readback, device loss, and Metal layer resizing on macOS.

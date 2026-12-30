@@ -63,6 +63,7 @@ int32_t hl_gpu_write_offscreen_bgra_rows(HlSurface handle, const uint8_t* pixels
 int32_t hl_gpu_draw(HlSurface handle, HlPipeline pipeline, int32_t vertices);
 bool hl_gpu_read_bgra(HlSurface surface, uint8_t* pixels, size_t count);
 HlPaint hl_gpu_paint_new(HlDevice device);
+HlPaint hl_gpu_paint_new_samples(HlDevice device, uint32_t samples);
 void hl_gpu_paint_drop(HlPaint paint);
 HlTexture hl_gpu_texture_new(HlPaint paint, HlTextureFormat format, uint32_t width, uint32_t height);
 void hl_gpu_texture_drop(HlTexture texture);

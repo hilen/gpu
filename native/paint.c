@@ -20,6 +20,8 @@ typedef struct PaintRenderer {
     WGPURenderPipeline rgba, mask, clip_push, clip_pop;
     WGPURenderPipeline gradient, shadow, rgba_cut, mask_cut;
     WGPUTexture stencil;
+    WGPUTexture multisampled_color;
+    uint32_t samples;
     WGPUBuffer vertices;
     uint64_t vertex_capacity;
     WGPUBuffer effects;
@@ -120,6 +122,7 @@ static WGPURenderPipeline paint_pipeline(PaintRenderer* paint, WGPUShaderModule 
     config.vertex.bufferCount = 1;
     config.vertex.buffers = &vertices;
     config.fragment = &fragment;
+    config.multisample.count = paint->samples;
     WGPUDepthStencilState stencil = WGPU_DEPTH_STENCIL_STATE_INIT;
     stencil.format = WGPUTextureFormat_Stencil8;
     WGPUStencilOperation operation = WGPUStencilOperation_Keep;
@@ -214,8 +217,12 @@ static bool init_paint(PaintRenderer* paint) {
     return hl_gpu_ready(paint->device) == 1;
 }
 
-HlPaint hl_gpu_paint_new(HlDevice handle) {
+HlPaint hl_gpu_paint_new_samples(HlDevice handle, uint32_t samples) {
     DeviceState* device = handle;
+    if (samples != 1 && samples != 4) {
+        hl_gpu_fail("unsupported paint sample count");
+        return NULL;
+    }
     if (hl_gpu_ready(device) != 1) return NULL;
     PaintRenderer* paint = calloc(1, sizeof(*paint));
     if (!paint) {
@@ -224,6 +231,7 @@ HlPaint hl_gpu_paint_new(HlDevice handle) {
     }
     device->refs++;
     paint->device = device;
+    paint->samples = samples;
     paint->limits = (WGPULimits)WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(device->device, &paint->limits) != WGPUStatus_Success) {
         hl_gpu_fail("cannot read graphics device limits");
@@ -238,6 +246,10 @@ HlPaint hl_gpu_paint_new(HlDevice handle) {
     }
     hl_gpu_paint_drop(paint);
     return NULL;
+}
+
+HlPaint hl_gpu_paint_new(HlDevice handle) {
+    return hl_gpu_paint_new_samples(handle, 1);
 }
 
 void hl_gpu_paint_drop(HlPaint handle) {
@@ -255,6 +267,7 @@ void hl_gpu_paint_drop(HlPaint handle) {
     if (paint->effect_binding) wgpuBindGroupRelease(paint->effect_binding);
     if (paint->effects) wgpuBufferRelease(paint->effects);
     if (paint->stencil) wgpuTextureRelease(paint->stencil);
+    if (paint->multisampled_color) wgpuTextureRelease(paint->multisampled_color);
     if (paint->viewport_binding) wgpuBindGroupRelease(paint->viewport_binding);
     if (paint->viewport) wgpuBufferRelease(paint->viewport);
     if (paint->sampler) wgpuSamplerRelease(paint->sampler);
@@ -453,20 +466,29 @@ static void paint_draws(PaintRenderer* paint, WGPURenderPassEncoder pass,
     }
 }
 
-static bool ensure_stencil(PaintRenderer* paint, uint32_t width, uint32_t height) {
+static bool ensure_attachments(PaintRenderer* paint, uint32_t width, uint32_t height) {
     if (paint->stencil && wgpuTextureGetWidth(paint->stencil) == width &&
         wgpuTextureGetHeight(paint->stencil) == height) return true;
     WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
     desc.size = (WGPUExtent3D){width, height, 1};
     desc.format = WGPUTextureFormat_Stencil8;
     desc.usage = WGPUTextureUsage_RenderAttachment;
+    desc.sampleCount = paint->samples;
     WGPUTexture texture = wgpuDeviceCreateTexture(paint->device->device, &desc);
-    if (hl_gpu_ready(paint->device) != 1) {
+    WGPUTexture color = NULL;
+    if (paint->samples > 1) {
+        desc.format = WGPUTextureFormat_BGRA8Unorm;
+        color = wgpuDeviceCreateTexture(paint->device->device, &desc);
+    }
+    if (!texture || (paint->samples > 1 && !color) || hl_gpu_ready(paint->device) != 1) {
         if (texture) wgpuTextureRelease(texture);
+        if (color) wgpuTextureRelease(color);
         return false;
     }
     if (paint->stencil) wgpuTextureRelease(paint->stencil);
+    if (paint->multisampled_color) wgpuTextureRelease(paint->multisampled_color);
     paint->stencil = texture;
+    paint->multisampled_color = color;
     return true;
 }
 
@@ -494,17 +516,20 @@ int32_t hl_gpu_paint(HlPaint handle, HlSurface target, uint32_t width, uint32_t 
     int status = hl_gpu_acquire(surface, &output, width, height);
     if (status != HL_FRAME_PRESENTED) return status;
     if (!upload_vertices(paint, vertices, vertex_count) ||
-        !upload_effects(paint, draws, draw_count) || !ensure_stencil(paint, width, height))
+        !upload_effects(paint, draws, draw_count) || !ensure_attachments(paint, width, height))
         return hl_gpu_present(surface, output, false);
     const float viewport[4] = {2.0f / width, -2.0f / height, 0, 0};
     DeviceState* state = paint->device;
     wgpuQueueWriteBuffer(state->queue, paint->viewport, 0, viewport, sizeof viewport);
     WGPUTextureView view = wgpuTextureCreateView(output, NULL);
     WGPUTextureView stencil_view = wgpuTextureCreateView(paint->stencil, NULL);
+    WGPUTextureView multisampled = paint->multisampled_color
+        ? wgpuTextureCreateView(paint->multisampled_color, NULL) : NULL;
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = view;
+    color.view = multisampled ? multisampled : view;
+    color.resolveTarget = multisampled ? view : NULL;
     color.loadOp = WGPULoadOp_Clear;
-    color.storeOp = WGPUStoreOp_Store;
+    color.storeOp = multisampled ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
     WGPURenderPassDepthStencilAttachment stencil = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     stencil.view = stencil_view;
     stencil.depthReadOnly = true;
@@ -528,6 +553,7 @@ int32_t hl_gpu_paint(HlPaint handle, HlSurface target, uint32_t width, uint32_t 
     wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
     wgpuTextureViewRelease(stencil_view);
+    if (multisampled) wgpuTextureViewRelease(multisampled);
     wgpuTextureViewRelease(view);
     return hl_gpu_present(surface, output, hl_gpu_ready(state) == 1);
 }
