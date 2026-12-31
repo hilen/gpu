@@ -3,4 +3,4 @@ name = "present"
 
 [dependencies]
 gpu = { path = "../.." }
-window = { path = "../../../window" }
+window = { lib = "../../../window/window.hllib" }

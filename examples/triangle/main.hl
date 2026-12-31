@@ -1,13 +1,12 @@
-import std.time
-import std.thread
-import std.file
-import std.system
+import std { time thread file system }
 
 triangle -> Result {
     device = gpu.request_device?
     start = now
     while not device.ready? {
-        if now - start > 10 { return Err("device request timed out") }
+        if now - start > 10 {
+            return Err("device request timed out")
+        }
         sleep(0.001).join
     }
     pipeline = device.pipeline(read_file("examples/triangle/triangle.wgsl")?)?
@@ -24,15 +23,27 @@ triangle -> Result {
     frames = 0
     skipped = 0
     started = now
-    duration = if args.contains("--preview") { 300.0 } else { 8.0 }
+    duration = if args.contains("--preview") {
+        300.0
+    } else {
+        8.0
+    }
     while now - started < duration {
-        if screen.poll == window.Event.Close { break }
-        if surface.draw(pipeline, 3)? { frames++ } else { skipped++ sleep(0.016).join }
+        if screen.poll == window.Event.Close {
+            break
+        }
+        if surface.draw(pipeline, 3)? {
+            frames++
+        } else {
+            skipped++ sleep(0.016).join
+        }
         if resize and frames == 90 {
             screen.resize(480, 320)?
             resize = false
         }
-        if not visible and frames + skipped >= 6 { break }
+        if not visible and frames + skipped >= 6 {
+            break
+        }
     }
     print("presented {frames} frames, skipped {skipped}")
     Ok

@@ -1,5 +1,4 @@
-import std.thread
-import std.time
+import std { thread time }
 
 import C "hilen_gpu" <hilen_gpu.h> {
     DeviceHandle = HlDevice
@@ -20,7 +19,7 @@ import C "hilen_gpu" <hilen_gpu.h> {
 }
 
 Device { handle: DeviceHandle }
-Surface { handle: SurfaceHandle }
+Surface { handle: SurfaceHandle device_handle: DeviceHandle }
 Pipeline { handle: PipelineHandle }
 
 WindowSurface {
@@ -77,17 +76,19 @@ Device {
 
     ready -> Result<Bool> {
         status = hl_gpu_ready(handle)
-        if status < 0 { return Err(hl_gpu_error) }
+        if status < 0 {
+            return Err(hl_gpu_error)
+        }
         Ok(status == 1)
     }
 
     offscreen(width: I32, height: I32) -> Result<Surface> = hl_gpu_offscreen(handle, width, height) {
-        Some(value) Ok(Surface { handle: value })
+        Some(value) Ok(Surface { handle: value device_handle: handle })
         None Err(hl_gpu_error)
     }
 
     surface(target: window.Window) -> Result<Surface> = hl_gpu_surface(handle, target.handle) {
-        Some(value) Ok(Surface { handle: value })
+        Some(value) Ok(Surface { handle: value device_handle: handle })
         None Err(hl_gpu_error)
     }
 

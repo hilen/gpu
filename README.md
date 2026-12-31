@@ -33,3 +33,7 @@ painter uses 1 sample.
 
 Run `make check` with the selected backend to test shader rendering, pixel
 upload and readback, device loss, and Metal layer resizing on macOS.
+
+The [painter package](painter/export.hl) records drawing commands for
+a device and presents them on a surface. Build the `window`, `gpu`,
+`images` and `draw` archives before running `hl build -O0 --lib painter`.

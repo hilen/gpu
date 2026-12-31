@@ -2,3 +2,4 @@
 /.clang-format
 /*.hllib
 /examples/triangle/target/
+*.hllib

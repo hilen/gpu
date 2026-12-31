@@ -2,5 +2,5 @@
 name = "triangle"
 
 [dependencies]
-window = { path = "../../../window" }
+window = { lib = "../../../window/window.hllib" }
 gpu = { path = "../.." }

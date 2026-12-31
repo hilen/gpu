@@ -1,0 +1,11 @@
+[package]
+name = "painter"
+version = "0.1.0"
+portable-c = "commands.c"
+
+[dependencies]
+gpu = { lib = "../gpu.hllib" }
+window = { lib = "../../window/window.hllib" }
+draw = { lib = "../../draw/draw.hllib" }
+images = { lib = "../../images/images.hllib" }
+gm = "0.2.3"

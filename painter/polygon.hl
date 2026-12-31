@@ -1,0 +1,79 @@
+import std.math
+
+Bounds {
+    left: F32 = 1e30
+    top: F32 = 1e30
+    right: F32 = -1e30
+    bottom: F32 = -1e30
+}
+
+Bounds {
+    include(x: F32, y: F32) {
+        left = min(left, x)
+        top = min(top, y)
+        right = max(right, x)
+        bottom = max(bottom, y)
+    }
+}
+
+paint_polygon_on_list(list: DrawListHandle, shape: draw.Polygon) -> Result {
+    if shape.paint.is_none and shape.stroke.width > 0 and shape.stroke.cap != 1 and shape.path.steps.count == 2 {
+        shape.path.steps[0] {
+            Move(x y) {
+                shape.path.steps[1] {
+                    Line(u v) {
+                        ink = shape.tint
+                        hl_paint_segment(list, x, y, u, v, shape.stroke.width, shape.stroke.cap, ink.r, ink.g, ink.b, ink.alpha)
+                        return Ok
+                    }
+                    _ {}
+                }
+            }
+            _ {}
+        }
+    }
+    bounds = Bounds {}
+    for point in shape.points {
+        bounds.include(point.x, point.y)
+    }
+    for step in shape.path.steps {
+        step {
+            Move(x y) bounds.include(x, y)
+            Line(x y) bounds.include(x, y)
+            Cubic(x1 y1 x2 y2 x y) {
+                bounds.include(x1, y1)
+                bounds.include(x2, y2)
+                bounds.include(x, y)
+            }
+            Circle(x y r) {
+                bounds.include(x - r, y - r)
+                bounds.include(x + r, y + r)
+            }
+            Close {}
+        }
+    }
+    if bounds.right < bounds.left {
+        return Ok
+    }
+    margin = max(F32(1), shape.stroke.width * 5)
+    x = F32(floor(F64(bounds.left - margin)))
+    y = F32(floor(F64(bounds.top - margin)))
+    width = F32(ceil(F64(bounds.right + margin))) - x
+    height = F32(ceil(F64(bounds.bottom + margin))) - y
+    density = paint_density(list)
+    if not (width * density > 0 and height * density > 0 and width * density <= 8192 and height * density <= 8192) {
+        return Err("path dimensions out of range")
+    }
+    page = draw.offscreen(I32(ceil(F64(width * density))), I32(ceil(F64(height * density))), width, height)?
+    page.translate(-x, -y)
+    page.polygon(shape)
+    page.restore()
+    picture = page.snapshot else {
+        return Err("cannot prepare path texture")
+    }
+    paint_translate(list, x, y)
+    paint_image(list, picture, width, height, false, false, -1)
+    paint_restore(list)
+    draw.image_drop(picture)
+    Ok
+}
