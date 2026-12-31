@@ -1,0 +1,6 @@
+[package]
+name = "render"
+
+[dependencies]
+gpu = { path = "../.." }
+window = { path = "../../../window" }

@@ -29,6 +29,8 @@ typedef struct SurfaceState {
     DeviceState* owner;
     HlWindow window;
     WGPUSurface surface;
+    WGPUTextureFormat format;
+    WGPUTexture frame;
     bool direct_upload;
     WGPUTexture texture;
     int width, height;

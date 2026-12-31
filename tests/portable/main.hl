@@ -1,0 +1,41 @@
+import std { thread time }
+
+shader = embed_text("../../examples/triangle/triangle.wgsl")
+
+main {
+    device = gpu.request_device?
+    start = clock
+    while not device.ready? {
+        if clock - start > 20 {
+            exit(1)
+        }
+        sleep(0.001).join
+    }
+    pipeline = device.pipeline(shader)?
+    image = device.offscreen(256, 256)?
+    if not image.draw(pipeline, 3)? {
+        exit(2)
+    }
+    pixels: [U8] = []
+    pixels.resize(256 * 256 * 4, U8(0))
+    image.read_bgra(pixels)?
+    center = (128 * 256 + 128) * 4
+    if pixels[0] != 13 or pixels[1] != 5 or pixels[2] != 3 or pixels[3] != 255 {
+        exit(3)
+    }
+    if pixels[center] < 140 or pixels[center + 1] < 140 or pixels[center + 2] < 100 or pixels[center + 3] != 255 {
+        exit(4)
+    }
+    print("center {pixels[center + 2]} {pixels[center + 1]} {pixels[center]}")
+    pixels[0] = 201
+    if not image.present_bgra(pixels, 256, 256)? {
+        exit(5)
+    }
+    copy: [U8] = []
+    copy.resize(pixels.count, U8(0))
+    image.read_bgra(copy)?
+    if copy != pixels {
+        exit(6)
+    }
+    print("pixels matched")
+}

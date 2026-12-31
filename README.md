@@ -1,12 +1,24 @@
-# Hilen GPU
+# Hilen graphics
 
-The package provides devices, pipelines and surfaces for Hilen graphics.
-The native build uses wgpu-native by default. On macOS ARM64, set
-`GPU_BACKEND=dawn` when running `make package` to build with Dawn and Metal.
-Both backends publish their selected archive under `target/package`.
-On Apple silicon, `make package-ios-simulator GPU_BACKEND=dawn` builds the
-Dawn archive for the iOS simulator in `target/ios-simulator`. Build the
-matching `window` package first.
+The [gpu package](export.hl) provides devices, pipelines and surfaces.
+Keep [window](https://github.com/hilen/window) beside this checkout and
+build the matching window runtime first.
+
+On Apple silicon, `make package` uses Dawn and Metal. Use
+`make package-ios-simulator` for the iOS simulator. For Android, set
+`ANDROID_NDK_HOME` and run `make package-android` on macOS. This build
+links Dawn to Android's Vulkan and native window services.
+
+For Windows Arm64, put the LLVM MinGW tools on the search path and run
+`make package-windows` on macOS. The runtime links wgpu-native to Direct3D 12.
+Linux uses wgpu-native and a static SwiftShader software renderer. Set
+`SWIFT_SRC` to the SwiftShader source folder or use the Nix input in
+[linux.mk](native/linux.mk).
+
+The [pixel test](tests/portable/main.hl) compares offscreen pixels before
+and after upload. The [presentation test](tests/presentation/main.hl)
+draws three frames and uploads an image. Surfaces that accept only red-first
+pixels use a conversion pass. The public upload format stays blue-first.
 
 Use `request_surface` on the window thread to get a ready device and
 surface. Keep the returned owner alive while drawing. For offscreen

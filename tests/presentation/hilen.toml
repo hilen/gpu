@@ -1,0 +1,6 @@
+[package]
+name = "present"
+
+[dependencies]
+gpu = { path = "../.." }
+window = { path = "../../../window" }

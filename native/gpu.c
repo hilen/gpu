@@ -5,6 +5,9 @@
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <hilen_window_linux.h>
+#include <X11/Xlib-xcb.h>
+#elif defined(__ANDROID__)
+#include <hilen_window_android.h>
 #elif defined(_WIN32)
 #include <hilen_window_windows.h>
 #endif
@@ -13,7 +16,7 @@
 #include <string.h>
 #include <time.h>
 
-#ifdef HILEN_GPU_DAWN
+#if defined(HILEN_GPU_DAWN) && defined(__APPLE__)
 #if !TARGET_OS_IOS
 __asm__(".linker_option \"-framework\", \"Cocoa\"");
 #endif
@@ -83,10 +86,15 @@ static void device_lost(WGPUDevice const* device, WGPUDeviceLostReason reason, W
 }
 
 static WGPUInstance create_instance(void) {
-#if defined(__linux__) && !defined(__ANDROID__)
-    // The Apple Vulkan driver on Linux reports a zero conformance version.
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
     WGPUInstanceExtras extras = {
         .chain.sType = (WGPUSType)WGPUSType_InstanceExtras,
+#ifdef _WIN32
+        .backends = WGPUInstanceBackend_DX12,
+        .dx12ShaderCompiler = WGPUDx12Compiler_Fxc,
+#else
+        .backends = WGPUInstanceBackend_Vulkan,
+#endif
         .flags = WGPUInstanceFlag_Default | WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter,
     };
     WGPUInstanceDescriptor desc = WGPU_INSTANCE_DESCRIPTOR_INIT;
@@ -164,7 +172,7 @@ int32_t hl_gpu_ready(HlDevice handle) {
     return 1;
 }
 
-HlPipeline hl_gpu_pipeline(HlDevice handle, const char* source) {
+static HlPipeline pipeline_for(HlDevice handle, const char* source, WGPUTextureFormat format) {
     DeviceState* state = handle;
     if (hl_gpu_ready(state) != 1) return NULL;
     WGPUShaderSourceWGSL code = WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -178,7 +186,7 @@ HlPipeline hl_gpu_pipeline(HlDevice handle, const char* source) {
         return NULL;
     }
     WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
-    color.format = WGPUTextureFormat_BGRA8Unorm;
+    color.format = format;
     WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
     fragment.module = shader;
     fragment.targetCount = 1;
@@ -201,6 +209,10 @@ HlPipeline hl_gpu_pipeline(HlDevice handle, const char* source) {
     return result;
 }
 
+HlPipeline hl_gpu_pipeline(HlDevice handle, const char* source) {
+    return pipeline_for(handle, source, WGPUTextureFormat_BGRA8Unorm);
+}
+
 void hl_gpu_pipeline_drop(HlPipeline handle) {
     PipelineState* state = handle;
     wgpuRenderPipelineRelease(state->pipeline);
@@ -220,6 +232,17 @@ HlSurface hl_gpu_surface(HlDevice handle, HlWindow target) {
         return NULL;
     }
     desc.nextInChain = &metal.chain;
+#elif defined(__ANDROID__)
+    WGPUSurfaceSourceAndroidNativeWindow android = WGPU_SURFACE_SOURCE_ANDROID_NATIVE_WINDOW_INIT;
+    android.window = hl_window_android(target);
+    if (!android.window) {
+        fail("Android window has no drawing surface");
+        return NULL;
+    }
+    desc.nextInChain = &android.chain;
+    HlSurface surface = hl_gpu_attach(state, target, &desc);
+    ANativeWindow_release(android.window);
+    return surface;
 #elif defined(_WIN32)
     WGPUSurfaceSourceWindowsHWND win = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
     if (!hl_window_win32(target, &win.hinstance, &win.hwnd)) {
@@ -228,9 +251,13 @@ HlSurface hl_gpu_surface(HlDevice handle, HlWindow target) {
     }
     desc.nextInChain = &win.chain;
 #elif defined(__linux__) && !defined(__ANDROID__)
-    WGPUSurfaceSourceXlibWindow x11 = WGPU_SURFACE_SOURCE_XLIB_WINDOW_INIT;
+    WGPUSurfaceSourceXCBWindow x11 = WGPU_SURFACE_SOURCE_XCB_WINDOW_INIT;
+    void *display;
+    uint64_t window;
     WGPUSurfaceSourceWaylandSurface wayland = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;
-    if (hl_window_x11(target, &x11.display, &x11.window)) {
+    if (hl_window_x11(target, &display, &window)) {
+        x11.connection = XGetXCBConnection(display);
+        x11.window = window;
         desc.nextInChain = &x11.chain;
     } else if (hl_window_wayland(target, &wayland.display, &wayland.surface)) {
         desc.nextInChain = &wayland.chain;
@@ -252,19 +279,24 @@ HlSurface hl_gpu_attach(DeviceState* state, HlWindow target, const WGPUSurfaceDe
         return NULL;
     }
     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
-    bool supported = false;
+    WGPUTextureFormat format = WGPUTextureFormat_Undefined;
     bool direct_upload = false;
     if (wgpuSurfaceGetCapabilities(surface, state->adapter, &caps) == WGPUStatus_Success) {
         direct_upload = (caps.usages & WGPUTextureUsage_CopyDst) != 0;
-        for (size_t i = 0; i < caps.formatCount; i++)
-            if (caps.formats[i] == WGPUTextureFormat_BGRA8Unorm) supported = true;
+        for (size_t i = 0; i < caps.formatCount; i++) {
+            if (caps.formats[i] == WGPUTextureFormat_RGBA8Unorm) format = caps.formats[i];
+            if (caps.formats[i] == WGPUTextureFormat_BGRA8Unorm) {
+                format = caps.formats[i];
+                break;
+            }
+        }
         wgpuSurfaceCapabilitiesFreeMembers(caps);
     }
     SurfaceState* result = calloc(1, sizeof(*result));
-    if (!supported || !result) {
+    if (format == WGPUTextureFormat_Undefined || !result) {
         free(result);
         wgpuSurfaceRelease(surface);
-        fail(supported ? "cannot allocate surface" : "surface lacks BGRA8Unorm support");
+        fail(format ? "cannot allocate surface" : "surface lacks an 8-bit RGBA or BGRA format");
         return NULL;
     }
     hl_window_retain(target);
@@ -272,7 +304,8 @@ HlSurface hl_gpu_attach(DeviceState* state, HlWindow target, const WGPUSurfaceDe
     result->owner = state;
     result->window = target;
     result->surface = surface;
-    result->direct_upload = direct_upload;
+    result->format = format;
+    result->direct_upload = direct_upload && format == WGPUTextureFormat_BGRA8Unorm;
     return result;
 }
 
@@ -318,6 +351,41 @@ static bool render(PipelineState* pipeline, WGPUTexture texture, int32_t vertice
     return hl_gpu_ready(state) == 1;
 }
 
+static bool prepare_upload(SurfaceState* state, int w, int h) {
+    if (!state->blit) {
+        state->blit = pipeline_for(state->owner,
+            "@group(0) @binding(0) var image: texture_2d<f32>;"
+            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {"
+            "let p = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3)); return vec4f(p[i],0,1); }"
+            "@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {"
+            "return textureLoad(image, vec2i(p.xy), 0); }", state->format);
+        if (!state->blit) return false;
+    }
+    if (state->upload && wgpuTextureGetWidth(state->upload) == (uint32_t)w &&
+        wgpuTextureGetHeight(state->upload) == (uint32_t)h) return true;
+    if (state->binding) wgpuBindGroupRelease(state->binding);
+    if (state->upload) wgpuTextureRelease(state->upload);
+    state->binding = NULL;
+    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.size = (WGPUExtent3D){w, h, 1};
+    desc.format = WGPUTextureFormat_BGRA8Unorm;
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_RenderAttachment;
+    state->upload = wgpuDeviceCreateTexture(state->owner->device, &desc);
+    if (hl_gpu_ready(state->owner) != 1) return false;
+    if (!state->upload) return fail("cannot create image texture");
+    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.binding = 0;
+    entry.textureView = wgpuTextureCreateView(state->upload, NULL);
+    WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    group.layout = wgpuRenderPipelineGetBindGroupLayout(state->blit->pipeline, 0);
+    group.entryCount = 1;
+    group.entries = &entry;
+    state->binding = wgpuDeviceCreateBindGroup(state->owner->device, &group);
+    wgpuBindGroupLayoutRelease(group.layout);
+    wgpuTextureViewRelease(entry.textureView);
+    return hl_gpu_ready(state->owner) == 1 && state->binding;
+}
+
 int hl_gpu_acquire(SurfaceState* state, WGPUTexture* texture, int w, int h) {
     if (hl_gpu_ready(state->owner) != 1) return 0;
     if (state->texture) {
@@ -336,7 +404,7 @@ int hl_gpu_acquire(SurfaceState* state, WGPUTexture* texture, int w, int h) {
         WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
         config.device = state->owner->device;
         if (state->direct_upload) config.usage |= WGPUTextureUsage_CopyDst;
-        config.format = WGPUTextureFormat_BGRA8Unorm;
+        config.format = state->format;
         config.width = width;
         config.height = height;
         wgpuSurfaceConfigure(state->surface, &config);
@@ -344,6 +412,8 @@ int hl_gpu_acquire(SurfaceState* state, WGPUTexture* texture, int w, int h) {
         state->width = width;
         state->height = height;
     }
+    bool convert = state->format == WGPUTextureFormat_RGBA8Unorm;
+    if (convert && !prepare_upload(state, width, height)) return HL_FRAME_ERROR;
     WGPUSurfaceTexture frame = WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(state->surface, &frame);
     if (frame.status == WGPUSurfaceGetCurrentTextureStatus_Timeout) return HL_FRAME_RETRY;
@@ -356,12 +426,18 @@ int hl_gpu_acquire(SurfaceState* state, WGPUTexture* texture, int w, int h) {
         snprintf(error, sizeof(error), "cannot acquire surface texture, status %u", (unsigned)frame.status);
         return 0;
     }
-    *texture = frame.texture;
+    state->frame = convert ? frame.texture : NULL;
+    *texture = convert ? state->upload : frame.texture;
     return 1;
 }
 
 int hl_gpu_present(SurfaceState* state, WGPUTexture texture, bool ok) {
     if (state->texture) return ok;
+    if (state->frame) {
+        texture = state->frame;
+        state->frame = NULL;
+        if (ok) ok = render(state->blit, texture, 3, state->binding);
+    }
 #if TARGET_OS_IOS
     if (ok && hl_window_suspended(state->window)) {
         wgpuTextureRelease(texture);
@@ -383,41 +459,6 @@ int32_t hl_gpu_draw(HlSurface handle, HlPipeline pipeline, int32_t vertices) {
     int status = hl_gpu_acquire(state, &texture, 0, 0);
     if (status != 1) return status;
     return hl_gpu_present(state, texture, render(program, texture, vertices, NULL));
-}
-
-static bool prepare_upload(SurfaceState* state, int w, int h) {
-    if (!state->blit) {
-        state->blit = hl_gpu_pipeline(state->owner,
-            "@group(0) @binding(0) var image: texture_2d<f32>;"
-            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {"
-            "let p = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3)); return vec4f(p[i],0,1); }"
-            "@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {"
-            "return textureLoad(image, vec2i(p.xy), 0); }");
-        if (!state->blit) return false;
-    }
-    if (state->upload && wgpuTextureGetWidth(state->upload) == (uint32_t)w &&
-        wgpuTextureGetHeight(state->upload) == (uint32_t)h) return true;
-    if (state->binding) wgpuBindGroupRelease(state->binding);
-    if (state->upload) wgpuTextureRelease(state->upload);
-    state->binding = NULL;
-    WGPUTextureDescriptor desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
-    desc.size = (WGPUExtent3D){w, h, 1};
-    desc.format = WGPUTextureFormat_BGRA8Unorm;
-    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
-    state->upload = wgpuDeviceCreateTexture(state->owner->device, &desc);
-    if (hl_gpu_ready(state->owner) != 1) return false;
-    if (!state->upload) return fail("cannot create image texture");
-    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
-    entry.binding = 0;
-    entry.textureView = wgpuTextureCreateView(state->upload, NULL);
-    WGPUBindGroupDescriptor group = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    group.layout = wgpuRenderPipelineGetBindGroupLayout(state->blit->pipeline, 0);
-    group.entryCount = 1;
-    group.entries = &entry;
-    state->binding = wgpuDeviceCreateBindGroup(state->owner->device, &group);
-    wgpuBindGroupLayoutRelease(group.layout);
-    wgpuTextureViewRelease(entry.textureView);
-    return hl_gpu_ready(state->owner) == 1 && state->binding;
 }
 
 int32_t hl_gpu_present_bgra(HlSurface handle, const uint8_t* pixels, size_t count, int32_t w, int32_t h) {
@@ -443,7 +484,7 @@ int32_t hl_gpu_present_bgra_rows(HlSurface handle, const uint8_t* pixels, size_t
     layout.bytesPerRow = (uint32_t)stride;
     WGPUExtent3D size = {w, h, 1};
     wgpuQueueWriteTexture(state->owner->queue, &dst, pixels, count, &layout, &size);
-    if (state->direct_upload) {
+    if (state->direct_upload || state->frame) {
         wgpuQueueSubmit(state->owner->queue, 0, NULL);
         return hl_gpu_present(state, texture, hl_gpu_ready(state->owner) == 1);
     }
@@ -485,6 +526,7 @@ HlSurface hl_gpu_offscreen(HlDevice handle, int32_t width, int32_t height) {
     result->owner = state;
     result->width = width;
     result->height = height;
+    result->format = desc.format;
     return result;
 }
 

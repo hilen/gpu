@@ -20,14 +20,16 @@ static void frame(SurfaceState* surface, HlPipeline pipeline, int old_width, int
         if (width <= 0 || height <= 0 || width == old_width || height == old_height) continue;
         int status = hl_gpu_draw(surface, pipeline, 3);
         check(status);
-        if (status == 2) continue;
+        if (status == HL_FRAME_RETRY || status == HL_FRAME_RESIZED) continue;
+        check(status == HL_FRAME_PRESENTED);
         size_t bytes = (size_t)width * height * 4;
         uint8_t* image = calloc(1, bytes);
         check(image != NULL);
         status = hl_gpu_present_bgra(surface, image, bytes, width, height);
         free(image);
         check(status);
-        if (status == 2) continue;
+        if (status == HL_FRAME_RETRY || status == HL_FRAME_RESIZED) continue;
+        check(status == HL_FRAME_PRESENTED);
         printf("presented triangle and image at %d x %d\n", width, height);
         return;
     }
@@ -64,7 +66,7 @@ int main(void) {
         size_t bytes = (size_t)width * height * 4;
         uint8_t* stale = calloc(1, bytes);
         check(stale != NULL);
-        check(hl_gpu_present_bgra(surface, stale, bytes, width, height) == 2);
+        check(hl_gpu_present_bgra(surface, stale, bytes, width, height) == HL_FRAME_RESIZED);
         free(stale);
         hl_gpu_pipeline_drop(pipeline);
         hl_gpu_surface_drop(surface);

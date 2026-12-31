@@ -1,0 +1,34 @@
+import std { thread time }
+
+shader = embed_text("../../examples/triangle/triangle.wgsl")
+
+main {
+    screen = window.open("Triangle", 480, 320, true)?
+    device = gpu.request_device?
+    start = clock
+    while not device.ready? {
+        if clock - start > 20 {
+            exit(1)
+        }
+        sleep(0.001).join
+    }
+    pipeline = device.pipeline(shader)?
+    surface = device.surface(screen)?
+    presented = 0
+    while presented < 3 {
+        if screen.poll == window.Event.Close or clock - start > 25 {
+            exit(2)
+        }
+        if surface.draw(pipeline, 3)? {
+            presented++
+        }
+        sleep(0.016).join
+    }
+    print("presented {presented} frames")
+    pixels: [U8] = []
+    pixels.resize(I64(screen.pixel_width) * I64(screen.pixel_height) * 4, U8(255))
+    if not surface.present_bgra(pixels, screen.pixel_width, screen.pixel_height)? {
+        exit(3)
+    }
+    print("image presented")
+}

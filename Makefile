@@ -1,5 +1,7 @@
 VERSION = v29.0.1.1
-GPU_BACKEND ?= wgpu-native
+GPU_BACKEND ?= $(if $(filter Darwin,$(SYSTEM)),dawn,wgpu-native)
+OPT ?= -O2
+BUILD_TYPE ?= Release
 SYSTEM = $(shell uname -s)
 ARCH = $(shell uname -m)
 ifeq ($(SYSTEM),Linux)
@@ -14,7 +16,7 @@ $(error Unsupported Linux architecture $(ARCH))
 endif
 WINDOW ?= ../window/target/package
 HEADERS = $(WINDOW)/hilen_window_linux.h
-LDLIBS += -ldl -pthread -lm
+LDLIBS += -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -pthread -lm
 else ifeq ($(SYSTEM),Darwin)
 ZIP = wgpu-macos-aarch64-release.zip
 SHA256 = a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e
@@ -23,7 +25,7 @@ $(error Unsupported system $(SYSTEM). On Windows use windows.ps1)
 endif
 WGPU = target/wgpu-$(VERSION)/$(basename $(ZIP))
 ARCHIVE = $(or $(WGPU_ZIP),$(WGPU)/$(ZIP))
-WINDOW ?= target/window-0.3.0
+WINDOW ?= ../window/target/package
 REGISTRY = https://libs.hilen.dev/window/0.3.0
 LIB = target/package/libhilen_gpu.a
 ifeq ($(GPU_BACKEND),dawn)
@@ -118,14 +120,14 @@ target/window-0.3.0/libhilen_window.a:
 
 $(BUILD)/%.o: native/%.c native/hilen_gpu.h native/render.h $(WINDOW)/hilen_window.h $(HEADERS) $(WEBGPU_LIB) $(DAWN_HEADER) Makefile
 	mkdir -p $(@D)
-	$(CC) -std=c23 -O2 $(FLAGS) -c $< -o $@
+	$(CC) -std=c23 $(OPT) $(FLAGS) -c $< -o $@
 
 $(BACKEND_LIB): $(OBJECTS) $(WEBGPU_LIB)
 ifeq ($(SYSTEM),Linux)
-	cp $(WEBGPU_LIB) $@
-	$(AR) rcs $@ $(OBJECTS)
+include native/linux.mk
 else
 	/usr/bin/libtool -static -o $@ $^
+	$(AR) -d $@ DynamicLib.cpp.o
 endif
 $(BUILD)/test-metal: tests/metal.m $(BACKEND_LIB) $(WINDOW)/libhilen_window.a
 	$(CC) -fobjc-arc $(FLAGS) $^ $(LDLIBS) -o $@
@@ -184,8 +186,41 @@ ios-archive: $(IOS_BUILD)/libhilen_gpu.a $(DAWN_LICENSE)
 
 $(IOS_BUILD)/%.o: native/%.c native/hilen_gpu.h native/render.h $(IOS_WINDOW)/hilen_window.h $(IOS_BACKEND) $(DAWN_HEADER) Makefile
 	mkdir -p $(@D)
-	xcrun --sdk $(IOS_SDK) clang -target arm64-apple-ios16.0$(IOS_SUFFIX) -std=c23 -O2 $(WEBGPU_FLAGS) -I$(IOS_WINDOW) -c $< -o $@
+	xcrun --sdk $(IOS_SDK) clang -target arm64-apple-ios16.0$(IOS_SUFFIX) -std=c23 $(OPT) $(WEBGPU_FLAGS) -I$(IOS_WINDOW) -c $< -o $@
 
 $(IOS_BUILD)/libhilen_gpu.a: $(IOS_BUILD)/gpu.o $(IOS_BUILD)/paint.o $(IOS_BACKEND)
 	/usr/bin/libtool -static -o $@ $^
+	$(AR) -d $@ DynamicLib.cpp.o
 endif
+
+ANDROID = target/android
+ANDROID_BIN = $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/darwin-x86_64/bin
+ANDROID_DAWN = dawn-android-$(DAWN_REVISION)
+ANDROID_FLAGS = $(WEBGPU_FLAGS) -I../window/native -std=c23 $(OPT) -fPIC
+
+$(ANDROID)/$(ANDROID_DAWN)/arm64-v8a/libwebgpu_dawn.a:
+	mkdir -p $(ANDROID)
+	curl -fsSL --retry 2 -o $(ANDROID)/dawn.tar.gz $(DAWN_RELEASE_URL)/$(ANDROID_DAWN).tar.gz
+	printf '%s  %s\n' f95665585811d3d9fc72b3a89cdd7d9e76d911de953f687d298a736dc052c241 $(ANDROID)/dawn.tar.gz | shasum -a 256 -c -
+	tar xf $(ANDROID)/dawn.tar.gz -C $(ANDROID) $(ANDROID_DAWN)/arm64-v8a/libwebgpu_dawn.a
+	touch $@
+
+$(ANDROID)/DynamicLib.h: Makefile
+	mkdir -p $(ANDROID)
+	curl -fsSL --retry 2 -o $@.source https://raw.githubusercontent.com/google/dawn/$(DAWN_REVISION)/src/dawn/common/DynamicLib.h
+	printf '%s  %s\n' 9f2cc9ee99bcf18a2f4d5b6541f825f72fb9d270a3d179ac6cabd7b24d7dfae1 $@.source | shasum -a 256 -c -
+	sed -e '/^#include "/d' -e 's/DAWN_PLATFORM_IS(WIN[^)]*)/0/g' -e 's/DAWN_PLATFORM_IS(POSIX)/1/g' -e 's/RAW_PTR_EXCLUSION //g' -e 's/DAWN_ASSERT/assert/g' $@.source > $@
+
+.PHONY: package-android
+package-android: $(ANDROID)/libhilen_gpu.a
+
+$(ANDROID)/libhilen_gpu.a: $(ANDROID)/$(ANDROID_DAWN)/arm64-v8a/libwebgpu_dawn.a $(ANDROID)/DynamicLib.h $(DAWN_HEADER) native/android.cpp native/gpu.c native/paint.c native/render.h native/hilen_gpu.h ../window/native/hilen_window.h
+	$(ANDROID_BIN)/aarch64-linux-android35-clang++ -std=c++20 $(OPT) -fPIC -include cassert -I$(ANDROID) -c native/android.cpp -o $(ANDROID)/services.o
+	$(ANDROID_BIN)/aarch64-linux-android35-clang $(ANDROID_FLAGS) -c native/gpu.c -o $(ANDROID)/gpu.o
+	$(ANDROID_BIN)/aarch64-linux-android35-clang $(ANDROID_FLAGS) -c native/paint.c -o $(ANDROID)/paint.o
+	cp $< $@.part
+	$(ANDROID_BIN)/llvm-ar d $@.part DynamicLib.cpp.o
+	$(ANDROID_BIN)/llvm-ar rcs $@.part $(ANDROID)/services.o $(ANDROID)/gpu.o $(ANDROID)/paint.o
+	mv $@.part $@
+
+include native/windows.mk
