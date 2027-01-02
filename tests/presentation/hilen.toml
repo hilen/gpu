@@ -2,5 +2,5 @@
 name = "present"
 
 [dependencies]
-gpu = { path = "../.." }
-window = { lib = "../../../window/window.hllib" }
+gpu = "0.3.3"
+window = "0.3.3"

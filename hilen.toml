@@ -1,6 +1,6 @@
 [package]
 name = "gpu"
-version = "0.3.0"
+version = "0.3.3"
 
 [dependencies]
-window = { lib = "../window/window.hllib" }
+window = "0.3.3"
